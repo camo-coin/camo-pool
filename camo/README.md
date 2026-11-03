@@ -1,0 +1,55 @@
+# CAMO pool: operator notes
+
+This repo is [jtgrassie/monero-pool](https://github.com/jtgrassie/monero-pool) (BSD-3, latest upstream commit
+`db16e73`, all commits by its author) adapted for CAMO. Upstream is the git remote `upstream`; review any
+upstream change before merging it.
+
+## CAMO changes
+- **Block 1 is never paid out.** CAMO's block 1 coinbase is fixed by consensus to the disclosed allocation
+  (founder / marketing / burn) and pays the miner nothing, but `camod` reports its full 640,000 CAMO as the
+  block "reward". Unpatched, the pool would credit that to whoever mined block 1 and try to pay it from later
+  blocks. `payout_block()` skips height 1 (`CAMO_ALLOCATION_HEIGHT`).
+- `BLOCK_TIME` 60 s (network hashrate stat only).
+- Web page title/header "CAMO Mining Pool"; `pool.conf` defaults to CAMO ports and `block-notified = 1`.
+- Addresses are parsed with CAMO's own prefixes when built against the CAMO tree.
+
+## Build (Linux)
+Build CAMO first (`~/camo/build/release`), then:
+```bash
+sudo apt install liblmdb-dev libevent-dev libjson-c-dev uuid-dev xxd
+MONERO_ROOT=$HOME/camo MONERO_BUILD_ROOT=$HOME/camo/build/release make release
+```
+The binary and a copy of `pool.conf` land in `build/release/`.
+
+## Run
+1. `camod` (synced), started with block notification so the pool hears about new blocks at once:
+   `camod --block-notify '/usr/bin/pkill -USR1 monero-pool'`
+2. `camo-wallet-rpc` with the **pool wallet** open on `wallet-rpc-port` (19744 in the sample config), bound to
+   127.0.0.1 only. The pool pays miners from this wallet.
+3. Edit `pool.conf`: `pool-wallet` (the pool wallet's address), `pool-fee = 0.01`,
+   `pool-fee-wallet` = the **public marketing wallet** address, `payment-threshold`, listen addresses.
+   The pool logs "Invalid fee wallet; ignoring" and keeps the fee in the pool wallet if the fee address is
+   wrong: check the startup log.
+4. `./monero-pool --config-file pool.conf`. Stratum on 4242, stats page on 4243 (put HTTPS in front).
+
+### Keep a float in the pool wallet
+With a separate fee wallet the pool pays out **100%** of each unlocked block (99% to miners, 1% to the fee
+wallet), so nothing is left for the network fee on payout transactions and `transfer_split` fails with
+"not enough money". Deposit a few CAMO into the pool wallet once (each payout costs about 0.001 CAMO) and top it
+up from the marketing wallet when it runs low. Unpaid balances are kept and retried every 10 minutes.
+
+### Don't let it fall behind
+The pool checks its blocks for payout using a 10-block window 60 blocks back, each time it sees a new height.
+If it is down (or blind) for more than ~10 blocks, blocks found just before that are never checked and their
+miners are never credited; the coins stay in the pool wallet. Run it under systemd with restart, use
+`--block-notify`, and if it ever happens, credit those miners by hand from the pool's share records.
+
+### Miners
+XMRig must be told the algorithm: `xmrig -a rx/0 -o <pool>:4242 -u <CAMO address> -p <rig name>`.
+Without `-a rx/0` it fails to log in ("unknown algorithm ... login error code: 6").
+
+## Test
+`camo/pool-test.sh` runs the whole thing on a private regtest chain: XMRig mines block 1 through the pool
+(must carry the allocation), more blocks are mined and matured with XMRig solo mining, the pool's payout round
+runs, and it checks block 1 was skipped, the miner was paid, the fee wallet got ~1%, and payouts never exceed
+what the pool earned. Paths: `CAMO_BIN`, `XMRIG` (an XMRig built with `--donate-level 0` allowed).

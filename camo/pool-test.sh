@@ -43,7 +43,8 @@ sed -e "s/^pool-port = .*/pool-port = $PP/" -e "s/^webui-port = .*/webui-port = 
     -e "s/^pool-fee = .*/pool-fee = 0.01/" -e "s/^payment-threshold = .*/payment-threshold = 0.1/" \
     -e "s#^data-dir = .*#data-dir = $T/pooldata#" -e "s#^log-file =.*#log-file = $T/pool.log#" \
     -e "s/^log-level = .*/log-level = 4/" -e "s/^pool-start-diff = .*/pool-start-diff = 200/" \
-    -e "s#^pid-file =.*#pid-file = $T/p.pid#" "$POOL_DIR/pool.conf" > $T/pool.conf
+    -e "s#^pid-file =.*#pid-file = $T/p.pid#" -e "s/^block-notified = .*/block-notified = 0/" \
+    "$POOL_DIR/pool.conf" > $T/pool.conf
 mkdir -p $T/pooldata
 (cd "$POOL_DIR" && ./monero-pool --config-file $T/pool.conf >>$T/pool.out 2>&1 &)
 for i in $(seq 30); do curl -s 127.0.0.1:$UI/stats | grep -q pool_hashrate && break; sleep 1; done
