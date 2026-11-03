@@ -64,6 +64,7 @@ d get_block '{"height":1}' | j "'block 1 coinbase outputs:', [o['amount']/1e12 f
 
 until [ "$(height)" -ge 6 ]; do sleep 5; done
 kill "$(cat $T/x.pid)"; rm -f $T/x.pid
+POOL_TOP=$(( $(height) - 1 ))   # last block the pool mined
 log "stopped xmrig at height $(height); xmrig: $(grep -c 'accepted' $T/xmrig.log) accepted, $(grep -c 'rejected' $T/xmrig.log) rejected shares"
 grep -iE "block .*(found|submitted|accepted)|Block .* at height" $T/pool.log | tail -8
 d get_block_headers_range "{\"start_height\":1,\"end_height\":$(( $(height) - 1 ))}" | j "[(h['height'], h['reward']/1e12) for h in r['result']['headers']]"
@@ -76,9 +77,32 @@ grep -iE "payment|transfer|sent|balance" $T/pool.log | tail -8
 d generateblocks "{\"amount_of_blocks\":12,\"wallet_address\":\"$DUMMY\"}" >/dev/null
 
 w close_wallet >/dev/null
+declare -A BAL
 for name in miner marketing; do
   w open_wallet "{\"filename\":\"$name\",\"password\":\"\"}" >/dev/null; w refresh >/dev/null
-  w get_balance '{"account_index":0}' | j "'$name balance', r['result']['balance']/1e12, 'CAMO'"
+  BAL[$name]=$(w get_balance '{"account_index":0}' | j "r['result']['balance']")
+  log "$name received $(python3 -c "print(${BAL[$name]}/1e12)") CAMO"
   w close_wallet >/dev/null
 done
-log "done (logs in $T)"
+
+# What the pool actually earned: rewards of the blocks it mined, excluding block 1 (the allocation)
+EARNED=$(d get_block_headers_range "{\"start_height\":2,\"end_height\":$POOL_TOP}" | j "sum(h['reward'] for h in r['result']['headers'])")
+log "pool-mined blocks 2..$POOL_TOP earned $(python3 -c "print($EARNED/1e12)") CAMO"
+RC=0
+grep -q "fixed allocation block" $T/pool.log && log "PASS: pool skipped block 1 (allocation) when paying out" \
+  || { log "FAIL: pool did not skip block 1 when paying out"; RC=1; }
+python3 - "${BAL[miner]}" "${BAL[marketing]}" "$EARNED" <<'EOF' || RC=1
+import sys
+miner, mkt, earned = map(int, sys.argv[1:])
+ok = True
+def check(cond, msg):
+    global ok
+    print(("PASS: " if cond else "FAIL: ") + msg); ok &= cond
+check(miner > 0, "miner was paid")
+check(mkt > 0, "marketing wallet received the pool fee")
+check(miner + mkt <= earned, "payouts never exceed what the pool earned (block 1 not credited)")
+if miner + mkt:
+    print(f"fee share of payouts: {mkt / (miner + mkt) * 100:.2f}% (expect ~1%)")
+sys.exit(0 if ok else 1)
+EOF
+log "done (logs in $T)"; exit $RC

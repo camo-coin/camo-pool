@@ -87,7 +87,14 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #define MAX_PATH 1024
 #define RPC_PATH "/json_rpc"
 #define ADDRESS_MAX 128
-#define BLOCK_TIME 120
+#define BLOCK_TIME 60 /* CAMO: 1-minute blocks (DIFFICULTY_TARGET_V2) */
+/*
+  CAMO: block 1's coinbase is fixed by consensus to the disclosed allocation
+  (founder, marketing, burn). It pays nothing to whoever mines it, but the
+  daemon still reports its full amount as the block "reward", so the pool must
+  never credit it to miners. Same height on mainnet, testnet, stagenet, regtest.
+*/
+#define CAMO_ALLOCATION_HEIGHT 1
 #define HR_BLOCK_COUNT 5
 #define TEMLATE_HEIGHT_VARIANCE 5
 #define MAX_BAD_SHARES 5
@@ -890,6 +897,13 @@ payout_block(block_t *block, MDB_txn *parent)
     /*
       PPLNS
     */
+    if (block->height == CAMO_ALLOCATION_HEIGHT)
+    {
+        log_info("Block %"PRIu64" is CAMO's fixed allocation block: "
+                "its reward does not go to the pool, nothing to pay out",
+                block->height);
+        return 0;
+    }
     log_info("Payout on block at height: %"PRIu64, block->height);
     int rc = 0;
     char *err = NULL;
