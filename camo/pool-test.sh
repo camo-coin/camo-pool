@@ -87,6 +87,10 @@ log "maturing: solo-mining to height $MATURE with XMRig --daemon"
 solo_until $MATURE; sleep 30
 for i in $(seq 90); do grep -qE "Payout on block|fixed allocation block" $T/pool.log && break; sleep 2; done
 grep -E "Payout on block|fixed allocation block" $T/pool.log | sed 's/^/  pool: /'
+# A payout transaction needs 15 decoys (ring 16) among outputs that are already unlocked (60 blocks deep).
+# At height ~70 a fresh chain has only ~10 of them ("not enough outputs to use"), so deepen it first.
+log "deepening the chain to height 100 so payouts can form rings of 16"
+solo_until 100
 log "height $(height); waiting up to 12 min for the pool's payout round"
 for i in $(seq 72); do grep -qiE "Sending payment|transfer successful|with wallet transfer" $T/pool.log && break; sleep 10; done
 sleep 5; grep -iE "allocation block|Payout on block|Sending payment|transfer successful|wallet transfer" $T/pool.log | tail -10
