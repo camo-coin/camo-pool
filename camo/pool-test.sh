@@ -74,8 +74,13 @@ d get_block_headers_range "{\"start_height\":1,\"end_height\":$(( $(height) - 1 
 solo_until(){ "$XMRIG" -a rx/0 --daemon -o 127.0.0.1:$DP -u "$DUMMY" --threads 2 --donate-level 0 --no-color \
     --log-file $T/xmrig-solo.log >/dev/null 2>&1 & local pid=$!
   until [ "$(height)" -ge "$1" ]; do sleep 3; done; kill $pid; wait $pid 2>/dev/null; }
-log "maturing: solo-mining to height $((POOL_TOP + 62)) with XMRig --daemon"
-solo_until $((POOL_TOP + 62))
+# The pool checks its blocks only when the chain is >= 69 high, looking at heights top-69..top-60, on each
+# new height it notices. Stop at heights where that window covers the pool's blocks, and give it time to look.
+MATURE=$(( POOL_TOP + 65 )); [ $MATURE -lt 70 ] && MATURE=70
+log "maturing: solo-mining to height $MATURE with XMRig --daemon"
+solo_until $MATURE; sleep 30
+for i in $(seq 90); do grep -qE "Payout on block|fixed allocation block" $T/pool.log && break; sleep 2; done
+grep -E "Payout on block|fixed allocation block" $T/pool.log | sed 's/^/  pool: /'
 log "height $(height); waiting up to 12 min for the pool's payout round"
 for i in $(seq 72); do grep -qiE "Sending payment|transfer successful|with wallet transfer" $T/pool.log && break; sleep 10; done
 sleep 5; grep -iE "allocation block|Payout on block|Sending payment|transfer successful|wallet transfer" $T/pool.log | tail -10
