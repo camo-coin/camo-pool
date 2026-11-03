@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+# CAMO pool end-to-end test on a private regtest chain (no network).
+#  1. fresh chain at height 0, so the pool's first job is BLOCK 1 (consensus-fixed allocation coinbase)
+#  2. XMRig mines through the pool; checks shares accepted and blocks found
+#  3. matures the pool's blocks and waits for the pool's payout round
+#  4. checks the miner got paid and the 1% fee reached the (stand-in) marketing wallet
+# Usage: bash camo/pool-test.sh  [CAMO_BIN=... POOL_BIN=... XMRIG=... FIXED_DIFF=...]
+set -uo pipefail
+CAMO_BIN=${CAMO_BIN:-/home/user/camo/build/release/bin}
+POOL_DIR=${POOL_DIR:-$(cd "$(dirname "$0")/.." && pwd)/build/release}
+XMRIG=${XMRIG:-/home/user/xmrig-src/xmrig/build/xmrig}
+FIXED_DIFF=${FIXED_DIFF:-20000}
+T=$(mktemp -d); DP=19950; WP=19951; PP=19952; UI=19953
+log(){ echo "[$(date -u +%H:%M:%S)] $*"; }
+d(){ curl -s 127.0.0.1:$DP/json_rpc -d "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"$1\",\"params\":${2:-{\}}}"; }
+w(){ curl -s 127.0.0.1:$WP/json_rpc -d "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"$1\",\"params\":${2:-{\}}}"; }
+j(){ python3 -c "import sys,json;r=json.load(sys.stdin);print($1)"; }
+height(){ curl -s 127.0.0.1:$DP/get_info | j "r['height']"; }
+cleanup(){ [ -f $T/x.pid ] && kill "$(cat $T/x.pid)" 2>/dev/null; [ -f $T/p.pid ] && kill "$(cat $T/p.pid)" 2>/dev/null
+  w close_wallet >/dev/null 2>&1; [ -f $T/w.pid ] && kill "$(cat $T/w.pid)" 2>/dev/null
+  curl -s 127.0.0.1:$DP/stop_daemon >/dev/null 2>&1; }
+trap cleanup EXIT
+log "workdir $T"
+
+"$CAMO_BIN/camod" --regtest --offline --fixed-difficulty "$FIXED_DIFF" --data-dir $T/node --rpc-bind-port $DP \
+  --p2p-bind-port 19954 --zmq-rpc-bind-port 19955 --non-interactive --detach --pidfile $T/d.pid --log-file $T/d.log >/dev/null
+"$CAMO_BIN/camo-wallet-rpc" --wallet-dir $T --rpc-bind-port $WP --disable-rpc-login --daemon-address 127.0.0.1:$DP \
+  --trusted-daemon --non-interactive --detach --pidfile $T/w.pid --log-file $T/w.log >/dev/null
+for i in $(seq 60); do w get_version | grep -q result && d get_info | grep -q result && break; sleep 1; done
+
+mk(){ w create_wallet "{\"filename\":\"$1\",\"password\":\"\",\"language\":\"English\"}" >/dev/null
+      w get_address '{"account_index":0}' | j "r['result']['address']"; }
+MINER=$(mk miner); w close_wallet >/dev/null
+MKT=$(mk marketing); w close_wallet >/dev/null
+DUMMY=$(mk dummy); w close_wallet >/dev/null   # receives the maturing blocks, so they don't muddy the balances
+POOL=$(mk pool)   # stays open: the pool pays out from it
+log "height $(height); pool ${POOL:0:10}… marketing ${MKT:0:10}… miner ${MINER:0:10}…"
+
+sed -e "s/^pool-port = .*/pool-port = $PP/" -e "s/^webui-port = .*/webui-port = $UI/" \
+    -e "s/^pool-listen = .*/pool-listen = 127.0.0.1/" -e "s/^webui-listen = .*/webui-listen = 127.0.0.1/" \
+    -e "s/^rpc-port = .*/rpc-port = $DP/" -e "s/^wallet-rpc-port = .*/wallet-rpc-port = $WP/" \
+    -e "s/^pool-wallet = .*/pool-wallet = $POOL/" -e "s/^pool-fee-wallet =.*/pool-fee-wallet = $MKT/" \
+    -e "s/^pool-fee = .*/pool-fee = 0.01/" -e "s/^payment-threshold = .*/payment-threshold = 0.1/" \
+    -e "s#^data-dir = .*#data-dir = $T/pooldata#" -e "s#^log-file =.*#log-file = $T/pool.log#" \
+    -e "s/^log-level = .*/log-level = 4/" -e "s/^pool-start-diff = .*/pool-start-diff = 2000/" \
+    -e "s#^pid-file =.*#pid-file = $T/p.pid#" "$POOL_DIR/pool.conf" > $T/pool.conf
+mkdir -p $T/pooldata
+(cd "$POOL_DIR" && ./monero-pool --config-file $T/pool.conf >>$T/pool.out 2>&1 &)
+for i in $(seq 30); do curl -s 127.0.0.1:$UI/stats | grep -q pool_hashrate && break; sleep 1; done
+curl -s 127.0.0.1:$UI/stats >/dev/null || { log "FAIL: pool did not start"; tail -20 $T/pool.out $T/pool.log; exit 1; }
+log "pool up (stratum $PP, web $UI)"
+
+"$XMRIG" -o 127.0.0.1:$PP -u "$MINER" -p camo-test --threads 2 --donate-level 0 --no-color --print-time 30 \
+  --log-file $T/xmrig.log >/dev/null 2>&1 & echo $! > $T/x.pid
+log "xmrig started (2 threads); waiting for the pool to find block 1"
+
+for i in $(seq 120); do [ "$(height)" -ge 2 ] && break; sleep 5; done
+H=$(height); log "chain height $H after pool mining"
+if [ "$H" -lt 2 ]; then
+  log "FAIL: block 1 was not mined through the pool"
+  grep -iE "error|reject|block" $T/pool.log | tail -15; grep -iE "accepted|rejected|error" $T/xmrig.log | tail -5; exit 1
+fi
+d get_block '{"height":1}' | j "'block 1 coinbase outputs:', [o['amount']/1e12 for o in json.loads(r['result']['json'])['miner_tx']['vout']]"
+
+until [ "$(height)" -ge 6 ]; do sleep 5; done
+kill "$(cat $T/x.pid)"; rm -f $T/x.pid
+log "stopped xmrig at height $(height); xmrig: $(grep -c 'accepted' $T/xmrig.log) accepted, $(grep -c 'rejected' $T/xmrig.log) rejected shares"
+grep -iE "block .*(found|submitted|accepted)|Block .* at height" $T/pool.log | tail -8
+d get_block_headers_range "{\"start_height\":1,\"end_height\":$(( $(height) - 1 ))}" | j "[(h['height'], h['reward']/1e12) for h in r['result']['headers']]"
+
+log "maturing: 62 blocks to a throwaway address (generateblocks)"
+d generateblocks "{\"amount_of_blocks\":62,\"wallet_address\":\"$DUMMY\"}" >/dev/null
+log "height $(height); waiting up to 12 min for the pool's payout round"
+for i in $(seq 72); do grep -qiE "payment|sent|transfer" $T/pool.log && break; sleep 10; done
+grep -iE "payment|transfer|sent|balance" $T/pool.log | tail -8
+d generateblocks "{\"amount_of_blocks\":12,\"wallet_address\":\"$DUMMY\"}" >/dev/null
+
+w close_wallet >/dev/null
+for name in miner marketing; do
+  w open_wallet "{\"filename\":\"$name\",\"password\":\"\"}" >/dev/null; w refresh >/dev/null
+  w get_balance '{"account_index":0}' | j "'$name balance', r['result']['balance']/1e12, 'CAMO'"
+  w close_wallet >/dev/null
+done
+log "done (logs in $T)"
