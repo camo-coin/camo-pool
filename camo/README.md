@@ -53,3 +53,8 @@ Without `-a rx/0` it fails to log in ("unknown algorithm ... login error code: 6
 (must carry the allocation), more blocks are mined and matured with XMRig solo mining, the pool's payout round
 runs, and it checks block 1 was skipped, the miner was paid, the fee wallet got ~1%, and payouts never exceed
 what the pool earned. Paths: `CAMO_BIN`, `XMRIG` (an XMRig built with `--donate-level 0` allowed).
+
+Last run (Nov 3 2026, CAMO 0.18.5.4 build, XMRig 6.26.0, 2 threads): block 1 mined through the pool with the
+allocation (489,600 / 54,400 / 96,000); blocks 2-5 mined through the pool (64 shares accepted, 0 rejected);
+pool skipped block 1 at payout; miner received 67.2479 CAMO and the marketing stand-in 0.6793 CAMO
+(1.00%), together exactly what blocks 2-5 earned. PASS.
