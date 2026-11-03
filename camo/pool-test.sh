@@ -16,7 +16,7 @@ d(){ curl -s 127.0.0.1:$DP/json_rpc -d "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\"
 w(){ curl -s 127.0.0.1:$WP/json_rpc -d "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"$1\",\"params\":${2:-{\}}}"; }
 j(){ python3 -c "import sys,json;r=json.load(sys.stdin);print($1)"; }
 height(){ curl -s 127.0.0.1:$DP/get_info | j "r['height']"; }
-cleanup(){ [ -f $T/x.pid ] && kill "$(cat $T/x.pid)" 2>/dev/null; [ -f $T/p.pid ] && kill "$(cat $T/p.pid)" 2>/dev/null
+cleanup(){ [ -f $T/x.pid ] && kill "$(cat $T/x.pid)" 2>/dev/null; pkill -f "monero-pool --config-file $T/pool.conf"
   w close_wallet >/dev/null 2>&1; [ -f $T/w.pid ] && kill "$(cat $T/w.pid)" 2>/dev/null
   curl -s 127.0.0.1:$DP/stop_daemon >/dev/null 2>&1; }
 trap cleanup EXIT
@@ -50,7 +50,7 @@ for i in $(seq 30); do curl -s 127.0.0.1:$UI/stats | grep -q pool_hashrate && br
 curl -s 127.0.0.1:$UI/stats >/dev/null || { log "FAIL: pool did not start"; tail -20 $T/pool.out $T/pool.log; exit 1; }
 log "pool up (stratum $PP, web $UI)"
 
-"$XMRIG" -o 127.0.0.1:$PP -u "$MINER" -p camo-test --threads 2 --donate-level 0 --no-color --print-time 30 \
+"$XMRIG" -a rx/0 -o 127.0.0.1:$PP -u "$MINER" -p camo-test --threads 2 --donate-level 0 --no-color --print-time 30 \
   --log-file $T/xmrig.log >/dev/null 2>&1 & echo $! > $T/x.pid
 log "xmrig started (2 threads); waiting for the pool to find block 1"
 
