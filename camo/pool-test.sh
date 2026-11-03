@@ -9,7 +9,7 @@ set -uo pipefail
 CAMO_BIN=${CAMO_BIN:-/home/user/camo/build/release/bin}
 POOL_DIR=${POOL_DIR:-$(cd "$(dirname "$0")/.." && pwd)/build/release}
 XMRIG=${XMRIG:-/home/user/xmrig-src/xmrig/build/xmrig}
-FIXED_DIFF=${FIXED_DIFF:-20000}
+FIXED_DIFF=${FIXED_DIFF:-2000}   # ~6 s blocks for 2 XMRig threads
 T=$(mktemp -d); DP=19950; WP=19951; PP=19952; UI=19953
 log(){ echo "[$(date -u +%H:%M:%S)] $*"; }
 d(){ curl -s 127.0.0.1:$DP/json_rpc -d "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"$1\",\"params\":${2:-{\}}}"; }
@@ -42,7 +42,7 @@ sed -e "s/^pool-port = .*/pool-port = $PP/" -e "s/^webui-port = .*/webui-port = 
     -e "s/^pool-wallet = .*/pool-wallet = $POOL/" -e "s/^pool-fee-wallet =.*/pool-fee-wallet = $MKT/" \
     -e "s/^pool-fee = .*/pool-fee = 0.01/" -e "s/^payment-threshold = .*/payment-threshold = 0.1/" \
     -e "s#^data-dir = .*#data-dir = $T/pooldata#" -e "s#^log-file =.*#log-file = $T/pool.log#" \
-    -e "s/^log-level = .*/log-level = 4/" -e "s/^pool-start-diff = .*/pool-start-diff = 2000/" \
+    -e "s/^log-level = .*/log-level = 4/" -e "s/^pool-start-diff = .*/pool-start-diff = 200/" \
     -e "s#^pid-file =.*#pid-file = $T/p.pid#" "$POOL_DIR/pool.conf" > $T/pool.conf
 mkdir -p $T/pooldata
 (cd "$POOL_DIR" && ./monero-pool --config-file $T/pool.conf >>$T/pool.out 2>&1 &)
@@ -69,12 +69,18 @@ log "stopped xmrig at height $(height); xmrig: $(grep -c 'accepted' $T/xmrig.log
 grep -iE "block .*(found|submitted|accepted)|Block .* at height" $T/pool.log | tail -8
 d get_block_headers_range "{\"start_height\":1,\"end_height\":$(( $(height) - 1 ))}" | j "[(h['height'], h['reward']/1e12) for h in r['result']['headers']]"
 
-log "maturing: 62 blocks to a throwaway address (generateblocks)"
-d generateblocks "{\"amount_of_blocks\":62,\"wallet_address\":\"$DUMMY\"}" >/dev/null
+# Filler blocks come from XMRig solo-mining to a throwaway wallet (the mining guide's option B).
+# (camod's generateblocks uses a slow single-thread miner: far too slow at a real difficulty.)
+solo_until(){ "$XMRIG" -a rx/0 --daemon -o 127.0.0.1:$DP -u "$DUMMY" --threads 2 --donate-level 0 --no-color \
+    --log-file $T/xmrig-solo.log >/dev/null 2>&1 & local pid=$!
+  until [ "$(height)" -ge "$1" ]; do sleep 3; done; kill $pid; wait $pid 2>/dev/null; }
+log "maturing: solo-mining to height $((POOL_TOP + 62)) with XMRig --daemon"
+solo_until $((POOL_TOP + 62))
 log "height $(height); waiting up to 12 min for the pool's payout round"
-for i in $(seq 72); do grep -qiE "payment|sent|transfer" $T/pool.log && break; sleep 10; done
-grep -iE "payment|transfer|sent|balance" $T/pool.log | tail -8
-d generateblocks "{\"amount_of_blocks\":12,\"wallet_address\":\"$DUMMY\"}" >/dev/null
+for i in $(seq 72); do grep -qiE "Sending payment|transfer successful|with wallet transfer" $T/pool.log && break; sleep 10; done
+sleep 5; grep -iE "allocation block|Payout on block|Sending payment|transfer successful|wallet transfer" $T/pool.log | tail -10
+log "confirming the payout transactions (12 more blocks)"
+solo_until $(( $(height) + 12 ))
 
 w close_wallet >/dev/null
 declare -A BAL
