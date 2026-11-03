@@ -71,9 +71,14 @@ d get_block_headers_range "{\"start_height\":1,\"end_height\":$(( $(height) - 1 
 
 # Filler blocks come from XMRig solo-mining to a throwaway wallet (the mining guide's option B).
 # (camod's generateblocks uses a slow single-thread miner: far too slow at a real difficulty.)
-solo_until(){ "$XMRIG" -a rx/0 --daemon -o 127.0.0.1:$DP -u "$DUMMY" --threads 2 --donate-level 0 --no-color \
+solo_until(){ "$XMRIG" -a rx/0 --daemon -o 127.0.0.1:$DP -u "${2:-$DUMMY}" --threads 2 --donate-level 0 --no-color \
     --log-file $T/xmrig-solo.log >/dev/null 2>&1 & local pid=$!
   until [ "$(height)" -ge "$1" ]; do sleep 3; done; kill $pid; wait $pid 2>/dev/null; }
+# Float: with pool-fee-wallet set, the pool pays out 100% of each unlocked block (99% miners, 1% fee wallet),
+# so the pool wallet needs a little extra CAMO for the network fees on payout transactions. Operators deposit
+# a few CAMO once; here the first two filler blocks are mined to the pool wallet instead.
+log "float: mining 2 blocks to the pool wallet to cover payout network fees"
+solo_until $(( $(height) + 2 )) "$POOL"
 # The pool checks its blocks only when the chain is >= 69 high, looking at heights top-69..top-60, on each
 # new height it notices. Stop at heights where that window covers the pool's blocks, and give it time to look.
 MATURE=$(( POOL_TOP + 65 )); [ $MATURE -lt 70 ] && MATURE=70
