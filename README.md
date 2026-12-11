@@ -1,5 +1,9 @@
 # monero-pool
 
+> **CAMO:** this is monero-pool adapted for [CAMO](https://camocoin.org) (block 1 is never paid out, 60 s blocks,
+> CAMO ports). CAMO has no official pool; this code is for community operators. Build, run and test notes:
+> [camo/README.md](camo/README.md). The upstream text below is unchanged.
+
 A Monero mining pool server written in C.
 
 Design decisions are focused on performance and efficiency, hence the use of
