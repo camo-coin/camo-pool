@@ -3,7 +3,7 @@
 #  1. fresh chain at height 0, so the pool's first job is BLOCK 1 (consensus-fixed allocation coinbase)
 #  2. XMRig mines through the pool; checks shares accepted and blocks found
 #  3. matures the pool's blocks and waits for the pool's payout round
-#  4. checks the miner got paid and the 1% fee reached the (stand-in) marketing wallet
+#  4. checks the miner got paid and the 1% fee reached the (stand-in) fee wallet
 # Usage: bash camo/pool-test.sh  [CAMO_BIN=... POOL_BIN=... XMRIG=... FIXED_DIFF=...]
 set -uo pipefail
 CAMO_BIN=${CAMO_BIN:-/home/user/camo/build/release/bin}
@@ -120,7 +120,7 @@ def check(cond, msg):
     global ok
     print(("PASS: " if cond else "FAIL: ") + msg); ok &= cond
 check(miner > 0, "miner was paid")
-check(mkt > 0, "marketing wallet received the pool fee")
+check(mkt > 0, "fee wallet received the pool fee")
 check(miner + mkt <= earned, "payouts never exceed what the pool earned (block 1 not credited)")
 if miner + mkt:
     print(f"fee share of payouts: {mkt / (miner + mkt) * 100:.2f}% (expect ~1%)")

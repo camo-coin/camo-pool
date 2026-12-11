@@ -1,5 +1,8 @@
 # CAMO pool: operator notes
 
+CAMO has **no official pool**. This code is for community pool operators: you run the pool, you choose the
+fee, and the fee goes to your own wallet. The CAMO project does not run, endorse or vouch for any pool.
+
 This repo is [jtgrassie/monero-pool](https://github.com/jtgrassie/monero-pool) (BSD-3, latest upstream commit
 `db16e73`, all commits by its author) adapted for CAMO. Upstream is the git remote `upstream`; review any
 upstream change before merging it.
@@ -27,7 +30,7 @@ The binary and a copy of `pool.conf` land in `build/release/`.
 2. `camo-wallet-rpc` with the **pool wallet** open on `wallet-rpc-port` (19744 in the sample config), bound to
    127.0.0.1 only. The pool pays miners from this wallet.
 3. Edit `pool.conf`: `pool-wallet` (the pool wallet's address), `pool-fee = 0.01`,
-   `pool-fee-wallet` = the **public marketing wallet** address, `payment-threshold`, listen addresses.
+   `pool-fee-wallet` = **your own** address for the pool fee (you set the fee; tell miners what it is), `payment-threshold`, listen addresses.
    The pool logs "Invalid fee wallet; ignoring" and keeps the fee in the pool wallet if the fee address is
    wrong: check the startup log.
 4. `./monero-pool --config-file pool.conf`. Stratum on 4242, stats page on 4243 (put HTTPS in front).
@@ -36,7 +39,7 @@ The binary and a copy of `pool.conf` land in `build/release/`.
 With a separate fee wallet the pool pays out **100%** of each unlocked block (99% to miners, 1% to the fee
 wallet), so nothing is left for the network fee on payout transactions and `transfer_split` fails with
 "not enough money". Deposit a few CAMO into the pool wallet once (each payout costs about 0.001 CAMO) and top it
-up from the marketing wallet when it runs low. Unpaid balances are kept and retried every 10 minutes.
+up when it runs low. Unpaid balances are kept and retried every 10 minutes.
 
 ### Don't let it fall behind
 The pool checks its blocks for payout using a 10-block window 60 blocks back, each time it sees a new height.
@@ -56,5 +59,5 @@ what the pool earned. Paths: `CAMO_BIN`, `XMRIG` (an XMRig built with `--donate-
 
 Last run (Nov 3 2026, CAMO 0.18.5.4 build, XMRig 6.26.0, 2 threads): block 1 mined through the pool with the
 allocation (489,600 / 54,400 / 96,000); blocks 2-5 mined through the pool (64 shares accepted, 0 rejected);
-pool skipped block 1 at payout; miner received 67.2479 CAMO and the marketing stand-in 0.6793 CAMO
+pool skipped block 1 at payout; miner received 67.2479 CAMO and the fee wallet 0.6793 CAMO
 (1.00%), together exactly what blocks 2-5 earned. PASS.
