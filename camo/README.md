@@ -28,12 +28,25 @@ The binary and a copy of `pool.conf` land in `build/release/`.
 1. `camod` (synced), started with block notification so the pool hears about new blocks at once:
    `camod --block-notify '/usr/bin/pkill -USR1 monero-pool'`
 2. `camo-wallet-rpc` with the **pool wallet** open on `wallet-rpc-port` (19744 in the sample config), bound to
-   127.0.0.1 only. The pool pays miners from this wallet.
+   127.0.0.1 only. The pool pays miners from this wallet. Read "Protect the pool wallet" below first.
 3. Edit `pool.conf`: `pool-wallet` (the pool wallet's address), `pool-fee = 0.01`,
    `pool-fee-wallet` = **your own** address for the pool fee (you set the fee; tell miners what it is), `payment-threshold`, listen addresses.
    The pool logs "Invalid fee wallet; ignoring" and keeps the fee in the pool wallet if the fee address is
    wrong: check the startup log.
 4. `./monero-pool --config-file pool.conf`. Stratum on 4242, stats page on 4243 (put HTTPS in front).
+
+### Protect the pool wallet
+The pool can't log in to a wallet with a password, so `camo-wallet-rpc` has to run with `--disable-rpc-login`. Every
+program on the server that can reach its port could then send the pool's coins. So:
+- Start it with `--rpc-bind-ip 127.0.0.1` and never open port 19744 to the outside.
+- Run the pool and `camo-wallet-rpc` as their own user (here `camopool`), and let only that user reach the port:
+  ```bash
+  sudo iptables -A OUTPUT -o lo -p tcp --dport 19744 -m owner ! --uid-owner camopool -j REJECT
+  ```
+  Save the rule so that it survives a restart (`iptables-persistent` on Debian and Ubuntu). To check it, run
+  `curl http://127.0.0.1:19744/json_rpc` as another user: it must be refused. (The `root` user can always get around it.)
+- Don't run a website, a bot or anything else you don't fully trust on the same server.
+- Keep only what the next payouts need in the pool wallet, and move the rest to a wallet on another computer.
 
 ### Keep a float in the pool wallet
 With a separate fee wallet the pool pays out **100%** of each unlocked block (99% to miners, 1% to the fee
