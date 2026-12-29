@@ -12,6 +12,10 @@ upstream change before merging it.
   (founder / marketing / burn) and pays the miner nothing, but `camod` reports its full 640,000 CAMO as the
   block "reward". Unpatched, the pool would credit that to whoever mined block 1 and try to pay it from later
   blocks. `payout_block()` skips height 1 (`CAMO_ALLOCATION_HEIGHT`).
+- **The pool logs in to the wallet** (`wallet-rpc-login-file`), so `camo-wallet-rpc` no longer runs without a password.
+- **A failed payout no longer costs miners their balance.** Upstream set the balances to zero and stored a payment even
+  when the wallet answered with an error such as "not enough money", and paid again when the answer came too late.
+  Now balances change only after the wallet confirmed the payout, and payouts stop when the outcome is unknown.
 - `BLOCK_TIME` 60 s (network hashrate stat only).
 - Web page title/header "CAMO Mining Pool"; `pool.conf` defaults to CAMO ports and `block-notified = 1`.
 - Addresses are parsed with CAMO's own prefixes when built against the CAMO tree.
@@ -36,10 +40,17 @@ The binary and a copy of `pool.conf` land in `build/release/`.
 4. `./monero-pool --config-file pool.conf`. Stratum on 4242, stats page on 4243 (put HTTPS in front).
 
 ### Protect the pool wallet
-The pool can't log in to a wallet with a password, so `camo-wallet-rpc` has to run with `--disable-rpc-login`. Every
-program on the server that can reach its port could then send the pool's coins. So:
+Never start `camo-wallet-rpc` with `--disable-rpc-login`: every program on the server that can reach its port could then
+send the pool's coins. Without that option it makes a new random password at each start and writes it to
+`camo-wallet-rpc.19744.login` in the folder it was started from. Point the pool to that file:
+```
+wallet-rpc-login-file = /home/camopool/camo-wallet-rpc.19744.login
+```
+The pool reads the file at every login, so a wallet restart needs nothing else. (Your own `--rpc-login` works too: put
+`user:password` in a file that only the pool's user can read.) The pool's log says so if the wallet refuses the login or
+asks for none. Also:
 - Start it with `--rpc-bind-ip 127.0.0.1` and never open port 19744 to the outside.
-- Run the pool and `camo-wallet-rpc` as their own user (here `camopool`), and let only that user reach the port:
+- Run the pool and `camo-wallet-rpc` as their own user (here `camopool`). Extra protection: let only that user reach the port:
   ```bash
   sudo iptables -A OUTPUT -o lo -p tcp --dport 19744 -m owner ! --uid-owner camopool -j REJECT
   ```
@@ -54,6 +65,18 @@ wallet), so nothing is left for the network fee on payout transactions and `tran
 "not enough money". Deposit a few CAMO into the pool wallet once (each payout costs about 0.001 CAMO) and top it
 up when it runs low. Unpaid balances are kept and retried every 10 minutes.
 
+### When payouts stop
+Right before it pays, the pool writes `payout-hold` in its `data-dir`, with the addresses and amounts. It removes the
+file as soon as it knows the outcome. If the wallet's answer never came (timeout, crash, lost connection, an unclear
+error), the file stays, the log says `PAYOUTS STOPPED`, and nobody is paid until you have checked. No balance is lost.
+1. Look in the pool wallet (`show_transfers`) for a payout at that time with those amounts.
+2. **Not sent:** delete `payout-hold`. The pool pays the balances in its next round.
+3. **Sent:** rename it to `payout-sent`. The pool then stores those payments as paid, without sending anything.
+4. **Partly sent** (a big payout can be several transactions): delete the lines that were not sent, then rename the file.
+
+**Ran an older version?** If a payout ever failed there, miners may have lost a balance: look for
+`Error seen on transfer` in the pool's log. Each of those lines is a payment that was recorded but not made.
+
 ### Don't let it fall behind
 The pool checks its blocks for payout using a 10-block window 60 blocks back, each time it sees a new height.
 If it is down (or blind) for more than ~10 blocks, blocks found just before that are never checked and their
@@ -65,6 +88,9 @@ XMRig must be told the algorithm: `xmrig -a rx/0 -o <pool>:4242 -u <CAMO address
 Without `-a rx/0` it fails to log in ("unknown algorithm ... login error code: 6").
 
 ## Test
+`camo/login-test.sh` (about a minute): the wallet login, right and wrong, with a real `camo-wallet-rpc`.
+`camo/payout-test.py` (half a minute): payouts that fail, come late or are cut off. See the top of each file.
+
 `camo/pool-test.sh` runs the whole thing on a private regtest chain: XMRig mines block 1 through the pool
 (must carry the allocation), more blocks are mined and matured with XMRig solo mining, the pool's payout round
 runs, and it checks block 1 was skipped, the miner was paid, the fee wallet got ~1%, and payouts never exceed

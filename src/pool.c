@@ -58,6 +58,8 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #include <json-c/json.h>
 #include <openssl/bn.h>
+#include <openssl/evp.h>
+#include <openssl/rand.h>
 #include <pthread.h>
 
 #include "bstack.h"
@@ -101,6 +103,10 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #define MAX_DOWNSTREAM 8
 #define MAX_HOST 256
 #define MAX_RIG_ID 32
+#define MAX_LOGIN 256
+#ifndef PAYOUT_TIMEOUT
+#define PAYOUT_TIMEOUT 300
+#endif
 
 #define uint128_t unsigned __int128
 
@@ -166,6 +172,7 @@ typedef struct config_t
     uint32_t idle_timeout;
     char wallet_rpc_host[MAX_HOST];
     uint16_t wallet_rpc_port;
+    char wallet_rpc_login_file[MAX_PATH];
     char pool_wallet[ADDRESS_MAX];
     char pool_fee_wallet[ADDRESS_MAX];
     uint64_t pool_start_diff;
@@ -1699,26 +1706,219 @@ rpc_request(struct event_base *base, const char *body,
     evhttp_make_request(con, req, EVHTTP_REQ_POST, RPC_PATH);
 }
 
-static void
-rpc_wallet_request(struct event_base *base, const char *body,
-        rpc_callback_t *callback)
+/*
+  CAMO: a wallet request that can log in (HTTP digest, RFC 2617, as spoken by
+  camo-wallet-rpc). The first try carries no login; the wallet refuses it with
+  401 and a one-time challenge before looking at the request, so a payout is
+  never made twice. The challenge is only valid on the same connection.
+*/
+typedef struct wallet_request_t
 {
     struct evhttp_connection *con;
-    struct evhttp_request *req;
-    struct evkeyvalq *headers;
-    struct evbuffer *output;
+    char *body;
+    rpc_callback_t *callback;
+    bool login_sent;
+} wallet_request_t;
 
-    con = evhttp_connection_base_new(base, NULL,
-            config.wallet_rpc_host, config.wallet_rpc_port);
-    evhttp_connection_free_on_completion(con);
-    evhttp_connection_set_timeout(con, config.rpc_timeout);
-    req = evhttp_request_new(rpc_on_response, callback);
-    output = evhttp_request_get_output_buffer(req);
-    evbuffer_add(output, body, strlen(body));
-    headers = evhttp_request_get_output_headers(req);
+static int
+md5_hex(char *out, const char *a, const char *b, const char *c)
+{
+    static const char digits[] = "0123456789abcdef";
+    unsigned char md[EVP_MAX_MD_SIZE];
+    unsigned int len = 0;
+    EVP_MD_CTX *ctx = EVP_MD_CTX_new();
+    int ok = ctx && EVP_DigestInit_ex(ctx, EVP_md5(), NULL)
+        && EVP_DigestUpdate(ctx, a, strlen(a))
+        && EVP_DigestUpdate(ctx, ":", 1)
+        && EVP_DigestUpdate(ctx, b, strlen(b))
+        && (!c || (EVP_DigestUpdate(ctx, ":", 1)
+                    && EVP_DigestUpdate(ctx, c, strlen(c))))
+        && EVP_DigestFinal_ex(ctx, md, &len) && len == 16;
+    EVP_MD_CTX_free(ctx);
+    if (!ok)
+        return -1;
+    for (unsigned i=0; i<16; i++)
+    {
+        out[i*2] = digits[md[i] >> 4];
+        out[i*2+1] = digits[md[i] & 15];
+    }
+    out[32] = '\0';
+    return 0;
+}
+
+/* The value of `name` in a Digest challenge, quoted or not. */
+static int
+challenge_value(const char *challenge, const char *name, char *out, size_t size)
+{
+    const char *p = strchr(challenge, ' ');
+    size_t nl = strlen(name);
+    while (p && *p)
+    {
+        p += strspn(p, " \t,");
+        size_t kl = strcspn(p, "=, \t");
+        if (p[kl] != '=')
+            return -1;
+        bool match = kl == nl && strncasecmp(p, name, nl) == 0;
+        p += kl + 1;
+        bool quoted = *p == '"';
+        if (quoted)
+            p++;
+        size_t vl = strcspn(p, quoted ? "\"" : ", \t");
+        if (match)
+        {
+            /* these values go back into quoted fields: no quotes or escapes */
+            if (!vl || vl >= size || memchr(p, '\\', vl))
+                return -1;
+            memcpy(out, p, vl);
+            out[vl] = '\0';
+            return 0;
+        }
+        p += vl;
+        if (quoted && *p++ != '"')
+            return -1;
+    }
+    return -1;
+}
+
+/* Reads "user:password" (first line). Read for every login, as
+   camo-wallet-rpc writes a new password each time it starts. */
+static int
+read_wallet_login(char *user, char *pass)
+{
+    char line[MAX_LOGIN*2] = {0};
+    FILE *f = fopen(config.wallet_rpc_login_file, "r");
+    if (!f)
+    {
+        log_error("Can't open wallet-rpc-login-file %s: %s",
+                config.wallet_rpc_login_file, strerror(errno));
+        return -1;
+    }
+    bool got = fgets(line, sizeof(line), f) != NULL;
+    fclose(f);
+    line[strcspn(line, "\r\n")] = '\0';
+    char *colon = strchr(line, ':');
+    int rc = -1;
+    if (got && colon && colon != line && colon[1]
+            && colon - line < MAX_LOGIN && strlen(colon + 1) < MAX_LOGIN
+            && !strpbrk(line, "\"\\"))
+    {
+        *colon = '\0';
+        strcpy(user, line);
+        strcpy(pass, colon + 1);
+        rc = 0;
+    }
+    else
+        log_error("wallet-rpc-login-file %s has no usable user:password line",
+                config.wallet_rpc_login_file);
+    OPENSSL_cleanse(line, sizeof(line));
+    return rc;
+}
+
+static int
+wallet_authorization(const char *challenge, char *out, size_t size)
+{
+    char user[MAX_LOGIN], pass[MAX_LOGIN], realm[128], nonce[256];
+    char ha1[33], ha2[33], response[33], cnonce[33], tail[400];
+    unsigned char rnd[16];
+    int rc = -1;
+    if (strncasecmp(challenge, "Digest ", 7)
+            || challenge_value(challenge, "realm", realm, sizeof(realm))
+            || challenge_value(challenge, "nonce", nonce, sizeof(nonce)))
+    {
+        log_error("The wallet RPC asks for a login the pool doesn't know");
+        return -1;
+    }
+    if (read_wallet_login(user, pass))
+        return -1;
+    if (RAND_bytes(rnd, sizeof(rnd)) != 1)
+        goto cleanup;
+    for (size_t i=0; i<sizeof(rnd); i++)
+        sprintf(cnonce + i*2, "%02x", rnd[i]);
+    if (md5_hex(ha1, user, realm, pass)
+            || md5_hex(ha2, "POST", RPC_PATH, NULL))
+        goto cleanup;
+    snprintf(tail, sizeof(tail), "%s:00000001:%s:auth:%s", nonce, cnonce, ha2);
+    if (md5_hex(response, ha1, tail, NULL))
+        goto cleanup;
+    int n = snprintf(out, size, "Digest username=\"%s\", realm=\"%s\", "
+            "nonce=\"%s\", uri=\"%s\", algorithm=MD5, response=\"%s\", "
+            "qop=auth, nc=00000001, cnonce=\"%s\"",
+            user, realm, nonce, RPC_PATH, response, cnonce);
+    if (n > 0 && (size_t)n < size)
+        rc = 0;
+cleanup:
+    OPENSSL_cleanse(pass, sizeof(pass));
+    OPENSSL_cleanse(ha1, sizeof(ha1));
+    return rc;
+}
+
+static void rpc_on_wallet_response(struct evhttp_request *req, void *arg);
+
+static int
+wallet_send(wallet_request_t *w, const char *authorization)
+{
+    struct evhttp_request *req = evhttp_request_new(rpc_on_wallet_response, w);
+    if (!req)
+        return -1;
+    evbuffer_add(evhttp_request_get_output_buffer(req), w->body,
+            strlen(w->body));
+    struct evkeyvalq *headers = evhttp_request_get_output_headers(req);
     evhttp_add_header(headers, "Content-Type", "application/json");
-    evhttp_add_header(headers, "Connection", "close");
-    evhttp_make_request(con, req, EVHTTP_REQ_POST, RPC_PATH);
+    if (authorization)
+        evhttp_add_header(headers, "Authorization", authorization);
+    /* with a login the connection stays open for the second try */
+    bool last = authorization || !*config.wallet_rpc_login_file;
+    evhttp_add_header(headers, "Connection", last ? "close" : "keep-alive");
+    return evhttp_make_request(w->con, req, EVHTTP_REQ_POST, RPC_PATH);
+}
+
+static void
+rpc_on_wallet_response(struct evhttp_request *req, void *arg)
+{
+    wallet_request_t *w = (wallet_request_t*) arg;
+    int rc = req ? evhttp_request_get_response_code(req) : 0;
+
+    if (rc == 401 && !*config.wallet_rpc_login_file)
+        log_error("The wallet RPC wants a login: set wallet-rpc-login-file");
+    else if (rc == 401 && w->login_sent)
+        log_error("The wallet RPC refused the login in %s",
+                config.wallet_rpc_login_file);
+    else if (rc == 401)
+    {
+        char authorization[1500];
+        const char *challenge = evhttp_find_header(
+                evhttp_request_get_input_headers(req), "WWW-authenticate");
+        w->login_sent = true;
+        if (challenge && wallet_authorization(challenge, authorization,
+                    sizeof(authorization)) == 0)
+        {
+            /* once handed over, libevent reports every failure to us again */
+            if (wallet_send(w, authorization) == 0)
+                return;
+            log_error("Can't send the login to the wallet RPC");
+        }
+    }
+    else if (rc >= 200 && rc < 300 && *config.wallet_rpc_login_file
+            && !w->login_sent)
+        log_warn("The wallet RPC accepts requests WITHOUT a login: start "
+                "camo-wallet-rpc without --disable-rpc-login");
+    rpc_on_response(req, w->callback);
+    free(w->body);
+    free(w);
+}
+
+static void
+rpc_wallet_request(struct event_base *base, const char *body,
+        rpc_callback_t *callback, uint32_t timeout)
+{
+    wallet_request_t *w = calloc(1, sizeof(wallet_request_t));
+    w->body = strdup(body);
+    w->callback = callback;
+    w->con = evhttp_connection_base_new(base, NULL,
+            config.wallet_rpc_host, config.wallet_rpc_port);
+    evhttp_connection_free_on_completion(w->con);
+    evhttp_connection_set_timeout(w->con, timeout);
+    wallet_send(w, NULL);
 }
 
 static void
@@ -2028,6 +2228,7 @@ rpc_on_view_key(const char* data, rpc_callback_t *callback)
     }
     const char *vk = json_object_get_string(key);
     hex_to_bin(vk, &sec_view[0], 32);
+    log_info("Read the pool view-key from the wallet");
     json_object_put(root);
 }
 
@@ -2146,140 +2347,239 @@ rpc_on_block_submitted(const char* data, rpc_callback_t *callback)
     json_object_put(root);
 }
 
+/*
+  CAMO: the payout hold. This file is written right before the wallet is asked
+  to pay and removed once the outcome is known and stored. While it exists no
+  payout is made, so a lost answer, a crash or an unclear error can neither
+  cost miners their balance nor pay them twice. Balances are only reduced for
+  a payout the wallet confirmed.
+*/
+static void
+payout_hold_path(char *path, size_t size)
+{
+    snprintf(path, size, "%s/payout-hold", config.data_dir);
+}
+
+static int
+payout_hold_set(gbag_t *bag_pay)
+{
+    char path[MAX_PATH+16];
+    payout_hold_path(path, sizeof(path));
+    FILE *f = fopen(path, "w");
+    if (!f)
+    {
+        log_error("Can't write %s: %s", path, strerror(errno));
+        return -1;
+    }
+    fprintf(f, "A payout was started and its outcome is not known (yet).\n"
+            "If this file is still here a few minutes later: check in the pool "
+            "wallet (show_transfers) whether\nthe payout below was sent. Not "
+            "sent: delete this file, and the pool pays these balances again.\n"
+            "Sent: rename this file to payout-sent, and the pool stores them as paid.\n"
+            "Started %lld (Unix time)\n", (long long)time(NULL));
+    payment_t *p = (payment_t*) gbag_first(bag_pay);
+    while ((p = gbag_next(bag_pay, 0)))
+        fprintf(f, "%s %"PRIu64"\n", p->address, p->amount);
+    int bad = fflush(f) || fsync(fileno(f)) || ferror(f);
+    bad = fclose(f) || bad;
+    if (bad)
+    {
+        log_error("Can't write %s: %s", path, strerror(errno));
+        unlink(path);
+        return -1;
+    }
+    return 0;
+}
+
+static void
+payout_hold_clear(void)
+{
+    char path[MAX_PATH+16];
+    payout_hold_path(path, sizeof(path));
+    if (unlink(path))
+        log_error("Can't remove %s: %s", path, strerror(errno));
+}
+
+static bool
+payout_on_hold(void)
+{
+    char path[MAX_PATH+16];
+    payout_hold_path(path, sizeof(path));
+    if (access(path, F_OK) && errno == ENOENT)
+        return false;
+    log_error("PAYOUTS STOPPED: the outcome of the last payout is not known. "
+            "Read %s", path);
+    return true;
+}
+
+/* Errors camo-wallet-rpc gives before it sends anything (all of them come from
+   checking the request or building the transaction). Any other error may come
+   after a part of the payout was sent. */
+static bool
+wallet_sent_nothing(int code)
+{
+    switch (code)
+    {
+        case -2:   /* wrong address */
+        case -5:   /* wrong payment id */
+        case -7:   /* denied: restricted wallet RPC */
+        case -13:  /* no wallet open */
+        case -16:  /* transaction not possible */
+        case -17:  /* not enough money */
+        case -19:  /* not enough outputs to mix */
+        case -20:  /* no destination */
+        case -37:  /* not enough unlocked money */
+        case -46:  /* zero amount */
+        case -50:  /* unlock time */
+            return true;
+        default:
+            return false;
+    }
+}
+
+/* Reduce the balances and store the payments of a payout that was sent, all
+   or nothing. */
+static int
+payout_store(gbag_t *bag_pay)
+{
+    int rc = 0;
+    MDB_txn *txn = NULL;
+    MDB_cursor *balances = NULL, *payments = NULL;
+    time_t now = time(NULL);
+
+    if ((rc = pdb_txn_begin(env, NULL, 0, &txn)))
+    {
+        log_error("%s", mdb_strerror(rc));
+        return rc;
+    }
+    if ((rc = mdb_cursor_open(txn, db_balance, &balances))
+            || (rc = mdb_cursor_open(txn, db_payments, &payments)))
+        goto abort;
+    payment_t *p = (payment_t*) gbag_first(bag_pay);
+    while ((p = gbag_next(bag_pay, 0)))
+    {
+        MDB_val key = {ADDRESS_MAX, (void*)p->address};
+        MDB_val val;
+        rc = mdb_cursor_get(balances, &key, &val, MDB_SET);
+        if (rc == MDB_NOTFOUND)
+        {
+            log_error("Payment made to non-existent address");
+            rc = 0;
+        }
+        else if (rc)
+            goto abort;
+        else
+        {
+            uint64_t amount = *(uint64_t*)val.mv_data;
+            if (amount < p->amount)
+                log_error("Payment was more than balance: %"PRIu64" > %"PRIu64,
+                        p->amount, amount);
+            amount = amount < p->amount ? 0 : amount - p->amount;
+            MDB_val new_val = {sizeof(amount), (void*)&amount};
+            if ((rc = mdb_cursor_put(balances, &key, &new_val, MDB_CURRENT)))
+                goto abort;
+        }
+        p->timestamp = now;
+        MDB_val pay_key = {ADDRESS_MAX, (void*)p->address};
+        MDB_val pay_val = {sizeof(payment_t), p};
+        if ((rc = mdb_cursor_put(payments, &pay_key, &pay_val, 0)))
+            goto abort;
+    }
+    if ((rc = mdb_txn_commit(txn)))
+        log_error("Error committing payout: %s", mdb_strerror(rc));
+    return rc;
+
+abort:
+    log_error("Error storing payout: %s", mdb_strerror(rc));
+    mdb_txn_abort(txn);
+    return rc;
+}
+
+/* The operator checked a payout on hold, found it was sent, and renamed
+   payout-hold to payout-sent: store it as paid. */
+static void
+payout_store_sent(void)
+{
+    char path[MAX_PATH+16], line[ADDRESS_MAX+64], address[ADDRESS_MAX];
+    uint64_t amount;
+    snprintf(path, sizeof(path), "%s/payout-sent", config.data_dir);
+    FILE *f = fopen(path, "r");
+    if (!f)
+        return;
+    gbag_t *bag_pay = NULL;
+    gbag_new(&bag_pay, 25, sizeof(payment_t), 0, 0);
+    while (fgets(line, sizeof(line), f))
+    {
+        int end = 0;
+        if (sscanf(line, "%127s %"SCNu64"%n", address, &amount, &end) != 2
+                || line[end + strspn(line + end, "\r\n")]
+                || parse_address(address, NULL, NULL, NULL))
+            continue;
+        payment_t *p = (payment_t*) gbag_get(bag_pay);
+        memset(p, 0, sizeof(payment_t));
+        strcpy(p->address, address);
+        p->amount = amount;
+    }
+    fclose(f);
+    size_t n = gbag_used(bag_pay);
+    if (n && payout_store(bag_pay) == 0)
+    {
+        log_info("Stored %zu payment(s) from %s as paid", n, path);
+        if (unlink(path))
+            log_error("Can't remove %s: %s", path, strerror(errno));
+    }
+    else
+        log_error("Nothing stored from %s", path);
+    gbag_free(bag_pay);
+}
+
 static void
 rpc_on_wallet_transferred(const char* data, rpc_callback_t *callback)
 {
     log_trace("Transfer response: \n%s", data);
     json_object *root = json_tokener_parse(data);
-    JSON_GET_OR_WARN(result, root, json_type_object);
-    json_object *error = NULL;
+    json_object *error = NULL, *result = NULL, *hashes = NULL;
     json_object_object_get_ex(root, "error", &error);
     if (error)
     {
-        JSON_GET_OR_WARN(code, error, json_type_object);
-        JSON_GET_OR_WARN(message, error, json_type_string);
+        json_object *code = NULL, *message = NULL;
+        json_object_object_get_ex(error, "code", &code);
+        json_object_object_get_ex(error, "message", &message);
         int ec = json_object_get_int(code);
         const char *em = json_object_get_string(message);
-        log_error("Error (%d) with wallet transfer: %s", ec, em);
-    }
-    else
-        log_info("Payout transfer successful");
-
-    int rc = 0;
-    char *err = NULL;
-    MDB_txn *txn = NULL;
-    MDB_cursor *cursor = NULL;
-
-    /* First, updated balance(s) */
-    if ((rc = pdb_txn_begin(env, NULL, 0, &txn)))
-    {
-        err = mdb_strerror(rc);
-        log_error("%s", err);
-        goto cleanup;
-    }
-    if ((rc = mdb_cursor_open(txn, db_balance, &cursor)))
-    {
-        err = mdb_strerror(rc);
-        log_error("%s", err);
-        mdb_txn_abort(txn);
-        goto cleanup;
-    }
-    gbag_t *bag_pay = (gbag_t*) callback->data;
-    payment_t *p = (payment_t*) gbag_first(bag_pay);
-    while ((p = gbag_next(bag_pay, 0)))
-    {
-        MDB_cursor_op op = MDB_SET;
-        MDB_val key = {ADDRESS_MAX, (void*)p->address};
-        MDB_val val;
-        if ((rc = mdb_cursor_get(cursor, &key, &val, op)))
+        log_error("Error (%d) with wallet transfer: %s", ec, em ? em : "");
+        if (wallet_sent_nothing(ec))
         {
-            if (rc != MDB_NOTFOUND)
-            {
-                err = mdb_strerror(rc);
-                log_error("%s", err);
-            }
-            else
-                log_error("Payment made to non-existent address");
-            continue;
-        }
-        uint64_t current_amount = *(uint64_t*)val.mv_data;
-
-        if (current_amount >= p->amount)
-        {
-            current_amount -= p->amount;
+            log_warn("Nothing was sent: balances are kept, next try in 10 "
+                    "minutes");
+            payout_hold_clear();
         }
         else
-        {
-            log_error("Payment was more than balance: %"PRIu64" > %"PRIu64,
-                      p->amount, current_amount);
-            current_amount = 0;
-        }
-
-        if (error)
-        {
-            log_warn("Error seen on transfer for %s with amount %"PRIu64,
-                    p->address, p->amount);
-        }
-        MDB_val new_val = {sizeof(current_amount), (void*)&current_amount};
-        if ((rc = mdb_cursor_put(cursor, &key, &new_val, MDB_CURRENT)))
-        {
-            err = mdb_strerror(rc);
-            log_error("%s", err);
-        }
+            payout_on_hold();
     }
-    if ((rc = mdb_txn_commit(txn)))
+    else if (!json_object_object_get_ex(root, "result", &result)
+            || !json_object_object_get_ex(result, "tx_hash_list", &hashes)
+            || !json_object_is_type(hashes, json_type_array)
+            || json_object_array_length(hashes) == 0)
     {
-        err = mdb_strerror(rc);
-        log_error("Error committing updated balance(s): %s", err);
-        mdb_txn_abort(txn);
-        goto cleanup;
+        log_error("Unreadable answer to the wallet transfer");
+        payout_on_hold();
     }
-
-    /* Now store payment info */
-    if ((rc = pdb_txn_begin(env, NULL, 0, &txn)))
+    else
     {
-        err = mdb_strerror(rc);
-        log_error("%s", err);
-        goto cleanup;
+        log_info("Payout transfer successful");
+        if (payout_store((gbag_t*) callback->data) == 0)
+            payout_hold_clear();
     }
-    if ((rc = mdb_cursor_open(txn, db_payments, &cursor)))
-    {
-        err = mdb_strerror(rc);
-        log_error("%s", err);
-        mdb_txn_abort(txn);
-        goto cleanup;
-    }
-    time_t now = time(NULL);
-    p = (payment_t*) gbag_first(bag_pay);
-    while ((p = gbag_next(bag_pay, 0)))
-    {
-        p->timestamp = now;
-        MDB_val key = {ADDRESS_MAX, (void*)p->address};
-        MDB_val val = {sizeof(payment_t), p};
-        if ((rc = mdb_cursor_put(cursor, &key, &val, MDB_APPENDDUP)))
-        {
-            err = mdb_strerror(rc);
-            log_error("Error putting payment: %s", err);
-            continue;
-        }
-    }
-    if ((rc = mdb_txn_commit(txn)))
-    {
-        err = mdb_strerror(rc);
-        log_error("Error committing payment: %s", err);
-        mdb_txn_abort(txn);
-        goto cleanup;
-    }
-
-cleanup:
     json_object_put(root);
 }
 
-static int
-send_payments(void)
+/* The wallet answered a harmless question, so it runs and lets us in: pay. */
+static void
+rpc_on_payout_ready(const char* data, rpc_callback_t *callback)
 {
-    if (*config.upstream_host || config.disable_payouts)
-        return 0;
+    if (payout_on_hold())
+        return;
     uint64_t threshold = 1000000000000 * config.payment_threshold;
     int rc = 0;
     char *err = NULL;
@@ -2289,14 +2589,14 @@ send_payments(void)
     {
         err = mdb_strerror(rc);
         log_error("%s", err);
-        return rc;
+        return;
     }
     if ((rc = mdb_cursor_open(txn, db_balance, &cursor)))
     {
         err = mdb_strerror(rc);
         log_error("%s", err);
         mdb_txn_abort(txn);
-        return rc;
+        return;
     }
 
     gbag_t *bag_pay = NULL;
@@ -2349,14 +2649,32 @@ send_payments(void)
                 start = stecpy(start, "]}}", end);
         }
         log_trace(body);
+        if (payout_hold_set(bag_pay))
+        {
+            gbag_free(bag_pay);
+            return;
+        }
         rpc_callback_t *cb = rpc_callback_new(
                 rpc_on_wallet_transferred, bag_pay, rpc_bag_free);
-        rpc_wallet_request(pool_base, body, cb);
+        /* many payments take the wallet a while; less than the 10 minutes to
+           the next round */
+        rpc_wallet_request(pool_base, body, cb,
+                MAX(config.rpc_timeout, PAYOUT_TIMEOUT));
     }
     else
         gbag_free(bag_pay);
+}
 
-    return 0;
+static void
+send_payments(void)
+{
+    if (*config.upstream_host || config.disable_payouts || payout_on_hold())
+        return;
+    payout_store_sent();
+    char body[RPC_BODY_MAX] = {0};
+    rpc_get_request_body(body, "get_version", NULL);
+    rpc_callback_t *cb = rpc_callback_new(rpc_on_payout_ready, 0, 0);
+    rpc_wallet_request(pool_base, body, cb, config.rpc_timeout);
 }
 
 static void
@@ -2373,7 +2691,7 @@ fetch_view_key(void)
     char body[RPC_BODY_MAX] = {0};
     rpc_get_request_body(body, "query_key", "ss", "key_type", "view_key");
     rpc_callback_t *cb = rpc_callback_new(rpc_on_view_key, 0, 0);
-    rpc_wallet_request(pool_base, body, cb);
+    rpc_wallet_request(pool_base, body, cb, config.rpc_timeout);
 }
 
 static void
@@ -4026,6 +4344,11 @@ read_config(const char *config_file)
         {
             config.wallet_rpc_port = atoi(val);
         }
+        else if (strcmp(key, "wallet-rpc-login-file") == 0)
+        {
+            strncpy(config.wallet_rpc_login_file, val,
+                    sizeof(config.wallet_rpc_login_file)-1);
+        }
         else if (strcmp(key, "rpc-timeout") == 0)
         {
             config.rpc_timeout = atoi(val);
@@ -4253,6 +4576,7 @@ print_config(void)
         "  rpc-port = %u\n"
         "  wallet-rpc-host = %s\n"
         "  wallet-rpc-port = %u\n"
+        "  wallet-rpc-login-file = %s\n"
         "  rpc-timeout = %u\n"
         "  idle-timeout = %u\n"
         "  template-timeout = %u\n"
@@ -4292,6 +4616,7 @@ print_config(void)
         config.rpc_port,
         config.wallet_rpc_host,
         config.wallet_rpc_port,
+        config.wallet_rpc_login_file,
         config.rpc_timeout,
         config.idle_timeout,
         config.template_timeout,

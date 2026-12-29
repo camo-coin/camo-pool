@@ -13,7 +13,7 @@ FIXED_DIFF=${FIXED_DIFF:-2000}   # ~6 s blocks for 2 XMRig threads
 T=$(mktemp -d); DP=19950; WP=19951; PP=19952; UI=19953
 log(){ echo "[$(date -u +%H:%M:%S)] $*"; }
 d(){ curl -s 127.0.0.1:$DP/json_rpc -d "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"$1\",\"params\":${2:-{\}}}"; }
-w(){ curl -s 127.0.0.1:$WP/json_rpc -d "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"$1\",\"params\":${2:-{\}}}"; }
+w(){ curl -s --digest -u "$(cat $T/camo-wallet-rpc.$WP.login 2>/dev/null)" 127.0.0.1:$WP/json_rpc -d "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"$1\",\"params\":${2:-{\}}}"; }
 j(){ python3 -c "import sys,json;r=json.load(sys.stdin);print($1)"; }
 height(){ curl -s 127.0.0.1:$DP/get_info | j "r['height']"; }
 cleanup(){ [ -f $T/x.pid ] && kill "$(cat $T/x.pid)" 2>/dev/null; pkill -f "monero-pool --config-file $T/pool.conf"
@@ -24,8 +24,9 @@ log "workdir $T"
 
 "$CAMO_BIN/camod" --regtest --offline --fixed-difficulty "$FIXED_DIFF" --data-dir $T/node --rpc-bind-port $DP \
   --p2p-bind-port 19954 --zmq-rpc-bind-port 19955 --non-interactive --detach --pidfile $T/d.pid --log-file $T/d.log >/dev/null
-"$CAMO_BIN/camo-wallet-rpc" --wallet-dir $T --rpc-bind-port $WP --disable-rpc-login --daemon-address 127.0.0.1:$DP \
-  --trusted-daemon --non-interactive --detach --pidfile $T/w.pid --log-file $T/w.log >/dev/null
+# the pool logs in with the file camo-wallet-rpc writes (in the folder it starts from)
+(cd $T && exec "$CAMO_BIN/camo-wallet-rpc" --wallet-dir $T --rpc-bind-port $WP --daemon-address 127.0.0.1:$DP \
+  --trusted-daemon --non-interactive --log-file $T/w.log >/dev/null 2>&1) & echo $! > $T/w.pid
 for i in $(seq 60); do w get_version | grep -q result && d get_info | grep -q result && break; sleep 1; done
 
 mk(){ w create_wallet "{\"filename\":\"$1\",\"password\":\"\",\"language\":\"English\"}" >/dev/null
@@ -39,6 +40,7 @@ log "height $(height); pool ${POOL:0:10}… marketing ${MKT:0:10}… miner ${MIN
 sed -e "s/^pool-port = .*/pool-port = $PP/" -e "s/^webui-port = .*/webui-port = $UI/" \
     -e "s/^pool-listen = .*/pool-listen = 127.0.0.1/" -e "s/^webui-listen = .*/webui-listen = 127.0.0.1/" \
     -e "s/^rpc-port = .*/rpc-port = $DP/" -e "s/^wallet-rpc-port = .*/wallet-rpc-port = $WP/" \
+    -e "s#^wallet-rpc-login-file =.*#wallet-rpc-login-file = $T/camo-wallet-rpc.$WP.login#" \
     -e "s/^pool-wallet = .*/pool-wallet = $POOL/" -e "s/^pool-fee-wallet =.*/pool-fee-wallet = $MKT/" \
     -e "s/^pool-fee = .*/pool-fee = 0.01/" -e "s/^payment-threshold = .*/payment-threshold = 0.1/" \
     -e "s#^data-dir = .*#data-dir = $T/pooldata#" -e "s#^log-file =.*#log-file = $T/pool.log#" \
