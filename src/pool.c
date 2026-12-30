@@ -72,6 +72,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "uthash.h"
 
 #define MAX_LINE 8192
+#define MAX_TEMPLATE_LINE 65536 /* self-select: a full block has hundreds of transaction hashes */
 #define CLIENTS_INIT 8192
 #define RPC_BODY_MAX 65536
 #define JOB_BODY_MAX 8192
@@ -3537,6 +3538,8 @@ miner_on_login(json_object *message, client_t *client)
         return;
     }
 
+    if (client->mode == MODE_SELF_SELECT)
+        bufferevent_setwatermark(client->bev, EV_READ, 0, MAX_TEMPLATE_LINE);
     strncpy(client->address, address, sizeof(client->address)-1);
     strncpy(client->worker_id, worker_id, sizeof(client->worker_id)-1);
 
@@ -4029,7 +4032,7 @@ miner_on_read(struct bufferevent *bev, void *ctx)
     output = bufferevent_get_output(bev);
 
     size_t len = evbuffer_get_length(input);
-    if (len > MAX_LINE)
+    if (len > (client->mode == MODE_SELF_SELECT ? MAX_TEMPLATE_LINE : MAX_LINE))
     {
         char body[ERROR_BODY_MAX] = {0};
         stratum_get_error_body(body, client->json_id, too_long);
