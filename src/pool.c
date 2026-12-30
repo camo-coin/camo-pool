@@ -752,9 +752,11 @@ account_balance(const char *address)
     MDB_txn *txn = NULL;
     MDB_cursor *cursor = NULL;
     uint64_t balance  = 0;
+    char padded[ADDRESS_MAX] = {0}; /* the key: a cookie from the web is shorter */
 
-    if (strlen(address) > ADDRESS_MAX)
+    if (strlen(address) >= ADDRESS_MAX)
         return balance;
+    strcpy(padded, address);
 
     pthread_rwlock_rdlock(&rwlock_tx);
 
@@ -772,7 +774,7 @@ account_balance(const char *address)
         goto cleanup;
     }
 
-    MDB_val key = {ADDRESS_MAX, (void*)address};
+    MDB_val key = {ADDRESS_MAX, (void*)padded};
     MDB_val val;
 
     if ((rc = mdb_cursor_get(cursor, &key, &val, MDB_SET)))
@@ -3472,6 +3474,10 @@ miner_on_login(json_object *message, client_t *client)
         {
             const char *rigstr = json_object_get_string(rig_id);
             strncpy(client->rig_id, rigstr, MAX_RIG_ID-1);
+            /* it is shown on the web as JSON */
+            for (char *r = client->rig_id; *r; r++)
+                if ((unsigned char)*r < 32 || strchr("\"\\<>&", *r))
+                    *r = '_';
             log_trace("Miner set rigid: %s", client->rig_id);
         }
     }
