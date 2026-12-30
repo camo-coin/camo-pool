@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Self-select mode on a private chain without a network: honest miners are accepted, one share is paid only once.
+# Then stratum-test.py: messages before a login, a second login, addresses the wallet can't pay (ONLY=stratum: just that).
 # Usage: bash camo/selfselect-test.sh  [CAMO_BIN=... POOL_BIN_DIR=...]
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -30,6 +31,8 @@ sed -e "s/^pool-port = .*/pool-port = 19972/" -e "s/^webui-port = .*/webui-port 
   -e "s#^data-dir = .*#data-dir = $T/data#" -e "s#^log-file =.*#log-file = $T/p.log#" "$POOL_BIN_DIR/pool.conf" > "$T/pool.conf"
 (cd "$POOL_BIN_DIR" && exec ./monero-pool --config-file "$T/pool.conf" >"$T/p.out" 2>&1) & PPID_=$!
 for _ in $(seq 60); do curl -s 127.0.0.1:19973/stats | grep '"network_height":[1-9]' >/dev/null && break; sleep .5; done
-python3 "$HERE/selfselect-test.py" 19972 $DP "$MINER" "$POOL" 19973; RC=$?
+RC=0
+[ "${ONLY:-}" = stratum ] || python3 "$HERE/selfselect-test.py" 19972 $DP "$MINER" "$POOL" 19973 || RC=1
+python3 "$HERE/stratum-test.py" 19972 $DP "$MINER" 19973 $WP "$T/camo-wallet-rpc.$WP.login" || RC=1
 [ $RC = 0 ] || { tail -5 "$T/p.log"; tail -3 "$T/p.out"; }
 exit $RC

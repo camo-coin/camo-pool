@@ -109,14 +109,22 @@ int parse_address(const char *input, uint64_t *prefix,
         *prefix = tag;
     if (nettype && nettype_from_prefix(nettype, tag))
         return XMR_MISMATCH_ERROR;
-    if (pub_spend)
+    /* The same checks as the wallet: two valid keys and nothing else (an
+       integrated address also has a payment ID; callers refuse those) */
+    account_public_address address;
+    if (is_integrated(tag))
     {
-        account_public_address address;
-        if (!::serialization::parse_binary(decoded, address))
+        if (decoded.size() != sizeof(address) + sizeof(hash8))
             return XMR_PARSE_ERROR;
-        public_key S = address.m_spend_public_key;
-        memcpy(pub_spend, &S, 32);
+        decoded.resize(sizeof(address));
     }
+    if (decoded.size() != sizeof(address)
+            || !::serialization::parse_binary(decoded, address)
+            || !check_key(address.m_spend_public_key)
+            || !check_key(address.m_view_public_key))
+        return XMR_PARSE_ERROR;
+    if (pub_spend)
+        memcpy(pub_spend, &address.m_spend_public_key, 32);
     return XMR_NO_ERROR;
 }
 
