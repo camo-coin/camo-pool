@@ -2,7 +2,7 @@
 """Self-select mode on a PRIVATE regtest chain: an honest miner must be accepted, a share must count only once.
   python3 selfselect-test.py <pool port> <camod rpc port> <miner address> <pool address> <webui port>
 Prints one line per check. Talks to 127.0.0.1 only."""
-import json, socket, sys, urllib.request
+import json, socket, sys, time, urllib.request
 PP, DP, MINER, POOL, UI = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3], sys.argv[4], int(sys.argv[5])
 
 
@@ -103,6 +103,14 @@ def tag_at(b):
     assert b[i] == 3; return i + 33
 m.getjob(); t2 = template(m.job); b = bytearray.fromhex(t2['blocktemplate_blob']); b[tag_at(b)] ^= 1
 r = m.template(dict(t2, blocktemplate_blob=b.hex())); check(not ok(r), "a wrong view tag, which would hide the reward from the pool's wallet, is refused (%s)" % why(r))
+slow = time.time(); bad = 0
+for i in range(8):
+    m.getjob(); t2 = template(m.job); r = m.template(dict(t2, seed_hash='%064x' % (i + 1)))
+    if not ok(r): continue
+    bad += 1
+    try: m.submit(('01000000', 'ab' * 32))
+    except EOFError: m = Miner(D)                      # cut off after a few bad shares: just connect again
+check(not bad, "a RandomX key of the miner's own is refused (accepted %d of 8, which kept the pool busy for %.1f s)" % (bad, time.time() - slow))
 m.getjob(); t2 = template(m.job); b = t2['blocktemplate_blob']; assert b.endswith('00')
 r = m.template(dict(t2, blocktemplate_blob=b[:-2] + 'ac02' + 'ab' * 32 * 300)); check(ok(r), 'a template with 300 transactions is accepted (%s)' % why(r))
 m.getjob(); t2 = template(m.job)      # an old kind of output: once this ended the pool program (boost::bad_get)
