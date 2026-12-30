@@ -339,6 +339,7 @@ static pthread_rwlock_t rwlock_acc = PTHREAD_RWLOCK_INITIALIZER;
 static pthread_rwlock_t rwlock_cfd = PTHREAD_RWLOCK_INITIALIZER;
 static FILE *fd_log;
 static unsigned char sec_view[32];
+static bool have_view_key; /* sec_view is the pool wallet's: without it no self-select template can be checked */
 static unsigned char pub_spend[32];
 static uint8_t nettype;
 static pthread_t trusted_th;
@@ -2210,6 +2211,26 @@ startup_payout(uint64_t height)
 }
 
 static void
+set_view_key(const char *hex, const char *from)
+{
+    unsigned char key[32] = {0};
+    if (!hex || strlen(hex) != 64 || is_hex_string(hex))
+    {
+        log_error("No usable view-key from %s", from);
+        return;
+    }
+    hex_to_bin(hex, key, 32);
+    if (check_view_key(config.pool_wallet, key))
+    {
+        log_error("The view-key from %s is not the one of pool-wallet", from);
+        return;
+    }
+    memcpy(sec_view, key, 32);
+    have_view_key = true;
+    log_info("Read the pool view-key from %s", from);
+}
+
+static void
 rpc_on_view_key(const char* data, rpc_callback_t *callback)
 {
     json_object *root = json_tokener_parse(data);
@@ -2227,9 +2248,7 @@ rpc_on_view_key(const char* data, rpc_callback_t *callback)
         json_object_put(root);
         return;
     }
-    const char *vk = json_object_get_string(key);
-    hex_to_bin(vk, &sec_view[0], 32);
-    log_info("Read the pool view-key from the wallet");
+    set_view_key(json_object_get_string(key), "the wallet");
     json_object_put(root);
 }
 
@@ -2692,14 +2711,13 @@ send_payments(void)
 static void
 fetch_view_key(void)
 {
+    if (have_view_key)
+        return;
     if (*config.pool_view_key)
     {
-        hex_to_bin(config.pool_view_key, sec_view, 32);
-        log_info("Using pool view-key: %.4s<hidden>", config.pool_view_key);
+        set_view_key(config.pool_view_key, "the config file");
         return;
     }
-    if (*sec_view)
-        return;
     char body[RPC_BODY_MAX] = {0};
     rpc_get_request_body(body, "query_key", "ss", "key_type", "view_key");
     rpc_callback_t *cb = rpc_callback_new(rpc_on_view_key, 0, 0);
@@ -3209,6 +3227,9 @@ timer_on_template(int fd, short kind, void *ctx)
         log_trace("Fetching last block header from timer");
         fetch_last_block_header();
     }
+    /* the wallet may start after the pool */
+    if (!have_view_key && !config.disable_self_select)
+        fetch_view_key();
     evtimer_add(timer_template, &timeout);
 }
 
@@ -3431,6 +3452,12 @@ miner_on_login(json_object *message, client_t *client)
                             "pool disabled self-select");
                     return;
                 }
+                if (!have_view_key)
+                {
+                    send_validation_error(client,
+                            "self-select is not ready yet, try again later");
+                    return;
+                }
                 client->mode = MODE_SELF_SELECT;
                 log_trace("Miner login for mode: self-select");
             }
@@ -3544,6 +3571,12 @@ miner_on_block_template(json_object *message, client_t *client)
     if (client->mode != MODE_SELF_SELECT)
     {
         send_validation_error(client, "Cannot set template; wrong mode");
+        return;
+    }
+    if (!have_view_key)
+    {
+        send_validation_error(client,
+                "self-select is not ready yet, try again later");
         return;
     }
 
