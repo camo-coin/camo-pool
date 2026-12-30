@@ -128,6 +128,22 @@ int parse_address(const char *input, uint64_t *prefix,
     return XMR_NO_ERROR;
 }
 
+int check_view_key(const char *address, const unsigned char *sec_view)
+{
+    uint64_t tag;
+    std::string decoded;
+    account_public_address a;
+    if (!tools::base58::decode_addr(address, tag, decoded)
+            || !::serialization::parse_binary(decoded, a))
+        return XMR_PARSE_ERROR;
+    secret_key sec;
+    public_key pub;
+    memcpy(&unwrap(unwrap(sec)), sec_view, 32);
+    if (!secret_key_to_public_key(sec, pub))
+        return XMR_PARSE_ERROR;
+    return pub == a.m_view_public_key ? XMR_NO_ERROR : XMR_MISMATCH_ERROR;
+}
+
 int is_integrated(uint64_t prefix)
 {
     if (prefix == CRYPTONOTE_PUBLIC_INTEGRATED_ADDRESS_BASE58_PREFIX ||
