@@ -161,7 +161,9 @@ void get_rx_hash(const unsigned char *seed_hash, const unsigned char *input,
 
 int validate_block_from_blob(const char *blob_hex,
         const unsigned char *sec_view,
-        const unsigned char *pub_spend)
+        const unsigned char *pub_spend,
+        const unsigned char *reserved, uint64_t height,
+        const char *prev_hash_hex)
 {
     /*
       The only validation needed is that the data parses to a block and the
@@ -193,6 +195,15 @@ int validate_block_from_blob(const char *blob_hex,
         return XMR_VIN_TYPE_ERROR;
 
     /*
+      CAMO: the template must be the one made for THIS job. Without these checks one share could be submitted again
+      under every new job, and be paid each time (reported by Ipot, Dec 30, 2026).
+    */
+    if (boost::get<txin_gen>(tx.vin[0]).height != height)
+        return XMR_TEMPLATE_HEIGHT_ERROR;
+    if (epee::string_tools::pod_to_hex(b.prev_id) != std::string(prev_hash_hex))
+        return XMR_TEMPLATE_PREV_ERROR;
+
+    /*
       Ensure that the miner tx single output key is destined for the pool
       wallet.
 
@@ -205,6 +216,11 @@ int validate_block_from_blob(const char *blob_hex,
     tx_extra_pub_key pub_key_field;
     if (!find_tx_extra_field_by_type(tx_extra_fields, pub_key_field, 0))
         return XMR_TX_EXTRA_ERROR;
+    tx_extra_nonce nonce_field;
+    if (!find_tx_extra_field_by_type(tx_extra_fields, nonce_field, 0)
+            || nonce_field.nonce.size() < 8
+            || memcmp(nonce_field.nonce.data(), reserved, 8))
+        return XMR_TEMPLATE_NONCE_ERROR;
     public_key R = pub_key_field.pub_key;
     public_key P = boost::get<txout_to_tagged_key>(tx.vout[0].target).key;
     key_derivation derivation;

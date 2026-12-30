@@ -16,6 +16,9 @@ upstream change before merging it.
 - **A failed payout no longer costs miners their balance.** Upstream set the balances to zero and stored a payment even
   when the wallet answered with an error such as "not enough money", and paid again when the answer came too late.
   Now balances change only after the wallet confirmed the payout, and payouts stop when the outcome is unknown.
+- **Self-select mode checks the miner's template** (reserved bytes of the job, height, previous block). Before, one share could be
+  submitted again under every new job and was paid each time. The mode is now off by default (`disable-self-select = 1`):
+  very few miners need it. Test: `bash camo/selfselect-test.sh`.
 - `BLOCK_TIME` 60 s (network hashrate stat only).
 - Web page title/header "CAMO Mining Pool"; `pool.conf` defaults to CAMO ports and `block-notified = 1`.
 - Addresses are parsed with CAMO's own prefixes when built against the CAMO tree.

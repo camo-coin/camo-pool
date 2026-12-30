@@ -3564,19 +3564,25 @@ miner_on_block_template(json_object *message, client_t *client)
         return;
     }
 
-    const char *btb = json_object_get_string(blob);
-    int rc = 0;
-    if ((rc = validate_block_from_blob(btb, &sec_view[0], &pub_spend[0])))
-    {
-        log_warn("Bad template submitted: %d", rc);
-        send_validation_error(client, "block template blob invalid");
-        return;
-    }
-
     job_t *job = client_find_job(client, jid);
     if (!job)
     {
         send_validation_error(client, "cannot find job with job_id");
+        return;
+    }
+
+    /* The bytes this job was given (see stratum_get_job_body_ss): they must be in the template */
+    unsigned char reserved[8] = {0};
+    memcpy(reserved, &job->extra_nonce, 4);
+    memcpy(reserved+4, &instance_id, 4);
+    const char *btb = json_object_get_string(blob);
+    int rc = 0;
+    if ((rc = validate_block_from_blob(btb, &sec_view[0], &pub_spend[0],
+                    reserved, (uint64_t)h,
+                    json_object_get_string(prev_hash))))
+    {
+        log_warn("Bad template submitted: %d", rc);
+        send_validation_error(client, "block template blob invalid");
         return;
     }
 

@@ -44,7 +44,10 @@ enum xmr_error
     XMR_VOUT_COUNT_ERROR = -3,
     XMR_VIN_TYPE_ERROR   = -4,
     XMR_TX_EXTRA_ERROR   = -5,
-    XMR_MISMATCH_ERROR   = -6
+    XMR_MISMATCH_ERROR   = -6,
+    XMR_TEMPLATE_HEIGHT_ERROR = -7,
+    XMR_TEMPLATE_PREV_ERROR   = -8,
+    XMR_TEMPLATE_NONCE_ERROR  = -9
 };
 
 int get_hashing_blob(const unsigned char *input, const size_t in_size,
@@ -59,9 +62,12 @@ void get_hash(const unsigned char *input, const size_t in_size,
 void set_rx_main_seedhash(const unsigned char *seed_hash);
 void get_rx_hash(const unsigned char *seed_hash, const unsigned char *input,
         const size_t in_size, unsigned char *output);
+/* reserved: the 8 bytes (extra_nonce|instance_id) given to the miner for this job; height and prev_hash: as claimed */
 int validate_block_from_blob(const char *blob_hex,
         const unsigned char *sec_view,
-        const unsigned char *pub_spend);
+        const unsigned char *pub_spend,
+        const unsigned char *reserved, uint64_t height,
+        const char *prev_hash_hex);
 
 #ifdef __cplusplus
 }
