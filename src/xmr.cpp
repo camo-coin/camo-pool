@@ -257,6 +257,11 @@ try
     derive_subaddress_public_key(P, derivation, 0, derived);
     if (derived != S)
         return XMR_MISMATCH_ERROR;
+    /* The network accepts a wrong view tag, but the pool's wallet would never see the reward (reported by Ipot) */
+    view_tag expected;
+    derive_view_tag(derivation, 0, expected);
+    if (!(boost::get<txout_to_tagged_key>(tx.vout[0].target).view_tag == expected))
+        return XMR_MISMATCH_ERROR;
 
     return XMR_NO_ERROR;
 }

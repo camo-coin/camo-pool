@@ -90,6 +90,21 @@ check(total == one, 'credited work: %d for one real share worth %d' % (total, on
 m.getjob(); t2 = template(m.job); r = m.template(t2, height=t2['height'] + 4)      # within the pool's tolerance of 5, so only the template itself can tell
 check(not ok(r), 'a template that claims another height is refused (%s)' % why(r))
 m.getjob(); t2 = template(m.job); r = m.template(t2, prev_hash='11' * 32); check(not ok(r), 'a template that claims another previous block is refused (%s)' % why(r))
+def tag_at(b):
+    i = 0
+    def skip():
+        nonlocal i
+        while b[i] & 128: i += 1
+        i += 1
+    for _ in range(3): skip()                            # version, vote, time
+    i += 36
+    for _ in range(2): skip()                            # transaction version, unlock time
+    i += 2; skip(); i += 1; skip()                       # one input (its height), one output (its amount)
+    assert b[i] == 3; return i + 33
+m.getjob(); t2 = template(m.job); b = bytearray.fromhex(t2['blocktemplate_blob']); b[tag_at(b)] ^= 1
+r = m.template(dict(t2, blocktemplate_blob=b.hex())); check(not ok(r), "a wrong view tag, which would hide the reward from the pool's wallet, is refused (%s)" % why(r))
+m.getjob(); t2 = template(m.job); b = t2['blocktemplate_blob']; assert b.endswith('00')
+r = m.template(dict(t2, blocktemplate_blob=b[:-2] + 'ac02' + 'ab' * 32 * 300)); check(ok(r), 'a template with 300 transactions is accepted (%s)' % why(r))
 m.getjob(); t2 = template(m.job)      # an old kind of output: once this ended the pool program (boost::bad_get)
 def vint(n): return bytes([n & 127 | 128]) + vint(n >> 7) if n > 127 else bytes([n])
 key = bytes.fromhex(t2['blocktemplate_blob'])[:0] or bytes.fromhex('58' + '66' * 31)     # a valid public key
