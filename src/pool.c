@@ -1424,8 +1424,16 @@ client_find_job(client_t *client, const char *job_id)
 static void
 miner_send_job(client_t *client, bool response)
 {
-    job_t *job = bstack_push(client->active_jobs, NULL);
     block_template_t *bt = bstack_top(bst);
+
+    /* Check we actually have a block template before a job is made */
+    if (!bt && client->mode != MODE_SELF_SELECT)
+    {
+        log_warn("Cannot send client a job: No block template");
+        return;
+    }
+
+    job_t *job = bstack_push(client->active_jobs, NULL);
     job->block_template = bt;
 
     if (client->mode == MODE_SELF_SELECT)
@@ -1439,13 +1447,6 @@ miner_send_job(client_t *client, bool response)
         log_trace("Miner job: %s", body);
         struct evbuffer *output = bufferevent_get_output(client->bev);
         evbuffer_add(output, body, strlen(body));
-        return;
-    }
-
-    /* Quick check we actually have a block template */
-    if (!bt)
-    {
-        log_warn("Cannot send client a job: No block template");
         return;
     }
 
@@ -2617,6 +2618,17 @@ rpc_on_payout_ready(const char* data, rpc_callback_t *callback)
         if (amount < threshold)
             continue;
 
+        /* The wallet refuses the whole payment for one bad address */
+        uint64_t pf = 0;
+        uint8_t nt = 0;
+        if (parse_address(address, &pf, &nt, NULL) || nt != nettype
+                || is_integrated(pf))
+        {
+            log_error("Not paid, the address is not valid: %"PRIu64", %s",
+                    amount, address);
+            continue;
+        }
+
         log_info("Sending payment: %"PRIu64", %.8s", amount, address);
 
         payment_t *p = (payment_t*) gbag_get(bag_pay);
@@ -3392,6 +3404,11 @@ clear:
 static void
 miner_on_login(json_object *message, client_t *client)
 {
+    if (*client->address)
+    {
+        send_validation_error(client, "Already logged in");
+        return;
+    }
     JSON_GET_OR_ERROR(params, message, json_type_object, client);
     JSON_GET_OR_ERROR(login, params, json_type_string, client);
     JSON_GET_OR_ERROR(pass, params, json_type_string, client);
@@ -3701,6 +3718,11 @@ miner_on_submit(json_object *message, client_t *client)
         bt = job->miner_template;
     else
         bt = job->block_template;
+    if (!bt)
+    {
+        send_validation_error(client, "job has no block template");
+        return;
+    }
     unsigned char *block = calloc(bt->block_blob_size, sizeof(char));
     memcpy(block, bt->block_blob, bt->block_blob_size);
 
@@ -3839,6 +3861,17 @@ post_hash:
     account_t *account = NULL;
     pthread_rwlock_rdlock(&rwlock_acc);
     HASH_FIND_STR(accounts, client->address, account);
+    if (!account)
+    {
+        pthread_rwlock_unlock(&rwlock_acc);
+        BN_free(hd);
+        BN_free(jd);
+        BN_free(bd);
+        free(block);
+        free(hashing_blob);
+        send_validation_error(client, "Log in first");
+        return;
+    }
     client->hashes += job->target;
     client->hr_stats.diff_since += job->target;
     account->hashes += job->target;
@@ -3996,6 +4029,13 @@ miner_on_read(struct bufferevent *bev, void *ctx)
         else if (strcmp(method_name, "login") == 0)
         {
             miner_on_login(message, client);
+        }
+        else if (!*client->address && (!strcmp(method_name, "block_template")
+                    || !strcmp(method_name, "submit")
+                    || !strcmp(method_name, "getjob")))
+        {
+            send_validation_error(client, "Log in first");
+            client->bad_shares++;
         }
         else if (strcmp(method_name, "block_template") == 0)
         {
