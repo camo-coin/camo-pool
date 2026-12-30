@@ -3651,6 +3651,20 @@ miner_on_block_template(json_object *message, client_t *client)
         return;
     }
 
+    /* The RandomX key comes from the chain, never from the miner: a new one
+       makes the pool set up RandomX again, which takes a while */
+    block_template_t *own = bstack_top(bst);
+    json_object *sh = NULL;
+    const char *seed = NULL;
+    if (json_object_object_get_ex(params, "seed_hash", &sh))
+        seed = json_object_get_string(sh);
+    if (!own || !seed || (strcmp(seed, own->seed_hash)
+                && strcmp(seed, own->next_seed_hash)) || !*seed)
+    {
+        send_validation_error(client, "seed_hash is not the current one");
+        return;
+    }
+
     job->miner_template = calloc(1, sizeof(block_template_t));
     job->miner_template->block_blob = strdup(btb);
     INPLACE_TO_BIN(job->miner_template->block_blob);
