@@ -35,6 +35,14 @@ def up():
     except OSError: return False
 
 
+def web():
+    """Broken requests for the web page, with cookies of every length."""
+    s = socket.create_connection(('127.0.0.1', UI), 5); s.settimeout(.3)
+    ck = R.choice(['wa=' + MINER[:R.randrange(0, 96)], 'wa=' + MINER, 'wa=' + 'C' * R.randrange(0, 400), 'wa=' + MINER + ';x=1', 'x=wa=;wa', 'wa=%s%n', ';', 'wa=;'])
+    q = '%s %s HTTP/1.1\r\nHost: x\r\nCookie: %s\r\nConnection: close\r\n\r\n' % (R.choice(['GET', 'GET', 'POST', 'HEAD', 'X']), R.choice(['/', '/stats', '/workers', '/x?' + 'a' * 900, '%00']), ck)
+    s.sendall(q.encode() if R.random() < .9 else bytes(R.randrange(256) for _ in range(200))); s.recv(99999); s.close()
+
+
 sent, last = 0, []
 while time.time() < END:
     try:
@@ -60,6 +68,9 @@ while time.time() < END:
             last.append(line[:300]); s.sendall(line + b'\n'); sent += 1
         s.shutdown(socket.SHUT_WR); f.read(); s.close()
     except (OSError, ValueError): pass
+    try:
+        for _ in range(2): sent += 1; web()
+    except OSError: pass
     if not up():
         print('FAIL: THE POOL PROGRAM HAS CRASHED after %d messages; the last ones:' % sent); print('\n'.join(map(str, last))); sys.exit(1)
 print('PASS: the pool survived %d broken messages' % sent)
