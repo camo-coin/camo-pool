@@ -188,6 +188,7 @@ int validate_block_from_blob(const char *blob_hex,
         const unsigned char *pub_spend,
         const unsigned char *reserved, uint64_t height,
         const char *prev_hash_hex)
+try
 {
     /*
       The only validation needed is that the data parses to a block and the
@@ -246,6 +247,9 @@ int validate_block_from_blob(const char *blob_hex,
             || memcmp(nonce_field.nonce.data(), reserved, 8))
         return XMR_TEMPLATE_NONCE_ERROR;
     public_key R = pub_key_field.pub_key;
+    /* another output type would throw here and end the pool (reported by Ipot) */
+    if (tx.vout[0].target.type() != typeid(txout_to_tagged_key))
+        return XMR_VOUT_TYPE_ERROR;
     public_key P = boost::get<txout_to_tagged_key>(tx.vout[0].target).key;
     key_derivation derivation;
     generate_key_derivation(R, v, derivation);
@@ -255,5 +259,9 @@ int validate_block_from_blob(const char *blob_hex,
         return XMR_MISMATCH_ERROR;
 
     return XMR_NO_ERROR;
+}
+catch (const std::exception &)
+{
+    return XMR_PARSE_ERROR; /* whatever a miner sends: refuse it, never crash */
 }
 

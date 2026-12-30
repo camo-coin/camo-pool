@@ -20,11 +20,13 @@ upstream change before merging it.
   submitted again under every new job and was paid each time. The mode is now off by default (`disable-self-select = 1`):
   very few miners need it. Test: `bash camo/selfselect-test.sh`.
   It also waits for the pool wallet's view key, which must fit `pool-wallet`. `LATE_WALLET=1` tests a pool that starts first.
+  A template with another type of output is refused; it ended the pool program before.
 - **Nothing works before a login.** A share sent without one crashed the pool. One login per connection.
 - **Only addresses the wallet can pay may log in**, and a payout leaves out any other that is already in the database (see
   "Not paid" in the log). Before, one crafted address made the wallet refuse everybody's payment.
 - Known limit of linked pools (`upstream-host`): after an interruption, shares or blocks stored in the same second as the last one
   sent, or for an older height, are not sent again. One pool without an upstream is not affected.
+- `ONLY=fuzz bash camo/selfselect-test.sh` sends tens of thousands of broken messages to a private pool, which must survive.
 - `BLOCK_TIME` 60 s (network hashrate stat only).
 - Web page title/header "CAMO Mining Pool"; `pool.conf` defaults to CAMO ports and `block-notified = 1`.
 - Addresses are parsed with CAMO's own prefixes when built against the CAMO tree.

@@ -47,7 +47,8 @@ enum xmr_error
     XMR_MISMATCH_ERROR   = -6,
     XMR_TEMPLATE_HEIGHT_ERROR = -7,
     XMR_TEMPLATE_PREV_ERROR   = -8,
-    XMR_TEMPLATE_NONCE_ERROR  = -9
+    XMR_TEMPLATE_NONCE_ERROR  = -9,
+    XMR_VOUT_TYPE_ERROR       = -10
 };
 
 int get_hashing_blob(const unsigned char *input, const size_t in_size,

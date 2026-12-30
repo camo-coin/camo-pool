@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Self-select mode on a private chain without a network: honest miners are accepted, one share is paid only once.
 # Then stratum-test.py: messages before a login, a second login, addresses the wallet can't pay (ONLY=stratum: just that).
+# ONLY=fuzz: fuzz-test.py, 40 seconds of broken messages.
 # LATE_WALLET=1: the pool starts before its wallet.
 # Usage: bash camo/selfselect-test.sh  [CAMO_BIN=... POOL_BIN_DIR=...]
 set -uo pipefail
@@ -45,6 +46,7 @@ P
   A=$(login); wallet; for _ in $(seq 60); do B=$(login); [ "$B" = accepted ] && break; sleep .5; done
   [[ "$A" == *"not ready"* && "$B" == accepted ]] && echo "PASS: without the wallet: $A; once it runs: $B" || { echo "FAIL: without the wallet: $A; once it runs: $B"; RC=1; }
 fi
+if [ "${ONLY:-}" = fuzz ]; then python3 "$HERE/fuzz-test.py" 19972 $DP "$MINER" "$POOL" 19973 "${SECONDS_:-40}"; exit $?; fi
 [ "${ONLY:-}" = stratum ] || python3 "$HERE/selfselect-test.py" 19972 $DP "$MINER" "$POOL" 19973 || RC=1
 python3 "$HERE/stratum-test.py" 19972 $DP "$MINER" 19973 $WP "$T/camo-wallet-rpc.$WP.login" || RC=1
 [ $RC = 0 ] || { tail -5 "$T/p.log"; tail -3 "$T/p.out"; }

@@ -90,6 +90,14 @@ check(total == one, 'credited work: %d for one real share worth %d' % (total, on
 m.getjob(); t2 = template(m.job); r = m.template(t2, height=t2['height'] + 4)      # within the pool's tolerance of 5, so only the template itself can tell
 check(not ok(r), 'a template that claims another height is refused (%s)' % why(r))
 m.getjob(); t2 = template(m.job); r = m.template(t2, prev_hash='11' * 32); check(not ok(r), 'a template that claims another previous block is refused (%s)' % why(r))
+m.getjob(); t2 = template(m.job)      # an old kind of output: once this ended the pool program (boost::bad_get)
+def vint(n): return bytes([n & 127 | 128]) + vint(n >> 7) if n > 127 else bytes([n])
+key = bytes.fromhex(t2['blocktemplate_blob'])[:0] or bytes.fromhex('58' + '66' * 31)     # a valid public key
+crafted = lambda out: (b'\x10\x10' + vint(1798660000) + bytes.fromhex(t2['prev_hash']) + bytes(4) + b'\x02' + vint(t2['height'] + 60) + b'\x01\xff' + vint(t2['height'])
+                       + b'\x01' + vint(10**12) + out + vint(43) + b'\x01' + key + b'\x02\x08' + bytes.fromhex(m.job['extra_nonce'])[:8] + b'\x00' + b'\x00').hex()
+for name, out in (('an output without view tag', b'\x02' + key), ('an output with view tag for somebody else', b'\x03' + key + b'\x00')):
+    try: r = m.template(dict(t2, blocktemplate_blob=crafted(out))); check(not ok(r), name + ' is refused (%s)' % why(r))
+    except EOFError: check(False, name + ': THE POOL PROGRAM HAS CRASHED')
 m.getjob(); t2 = template(m.job); r = m.template(t2); s2 = work(t2, D) if ok(r) else None
 r = m.submit(s2) if s2 else r; check(ok(r), 'a second honest job still works (%s)' % why(r))
 print('ALL PASS' if not fails else '%d FAILED' % fails); sys.exit(1 if fails else 0)
